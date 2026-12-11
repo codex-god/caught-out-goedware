@@ -644,6 +644,7 @@ function updatePlayer(dt) {
     burst(player.x + player.w / 2, player.y + player.h - 4, 14, { colors: ["#3ed26a", "#2a9f55", "#9cf0a8"], spread: 60, up: 120, size: 3, grav: 500 });
     spawnPlayer();
     Sound.play("respawn", 0.25);
+    state.retries++;
     return;
   }
   if (atExit(player)) levelCleared();
@@ -672,7 +673,18 @@ const progress = (() => {
   return { best: [] };
 })();
 function saveProgress() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(progress)); } catch (e) { /* ignore */ } }
-const unlocked = (i) => i === 0 || progress.best[i - 1] != null;
+if (!Array.isArray(progress.skipped)) progress.skipped = [];
+const unlocked = (i) => i === 0 || progress.best[i - 1] != null || !!progress.skipped[i - 1];
+// after three retries (or two minutes) in one room, the pause menu offers to skip it
+const canSkip = () => state.retries >= 3 || state.roomT > 120;
+function skipRoom() {
+  const i = state.levelIndex;
+  if (progress.best[i] == null) progress.skipped[i] = true;
+  saveProgress();
+  state.results[i] = progress.best[i] != null ? { catches: progress.best[i], par: LEVELS[i].par } : { skipped: true, par: LEVELS[i].par };
+  state.mode = "play";
+  nextLevel();
+}
 
 function levelCleared() {
   if (state.won) return;
@@ -690,7 +702,10 @@ function levelCleared() {
 const CLEAR_READY = 0.5;   // seconds before the level-clear card takes Enter / Space / click
 function stars(catches, par) { return catches <= par ? 3 : catches <= par + 2 ? 2 : 1; }
 
-function loadLevel(i) {
+// fresh = arriving at a room; otherwise it is a retry of the same room (R, the restart icon, a fall)
+function loadLevel(i, fresh) {
+  if (fresh || i !== state.retryLevel) { state.retryLevel = i; state.retries = 0; state.roomT = 0; }
+  else state.retries++;
   state.levelIndex = i;
   state.won = false;
   state.levelT = 0;
@@ -710,12 +725,12 @@ function loadLevel(i) {
 
 function nextLevel() {
   if (state.levelIndex >= LEVELS.length - 1) { state.mode = "end"; ui.focus = 0; state.endT = 0; Sound.duck(4); return; }
-  loadLevel(state.levelIndex + 1);
+  loadLevel(state.levelIndex + 1, true);
 }
 
-function startLevel(i) {
+function startLevel(i, fresh = true) {
   state.mode = "play";
-  loadLevel(i);
+  loadLevel(i, fresh);
 }
 
 function update(dt) {
@@ -756,6 +771,7 @@ function update(dt) {
   updateBubbles(dt);
   Sound.setTension(level.ents.some((e) => e.meter > 0) ? 1 : 0);
   state.levelT += dt;
+  state.roomT += dt;
   if (state.won) {
     state.clearT += dt;
     // a press while the card pops in is kept and acted on as soon as the card is readable
@@ -1114,6 +1130,7 @@ function drawHud() {
     if (IMG[b.icon()]) ctx.drawImage(IMG[b.icon()], b.x, b.y, b.w, b.h);
     ctx.restore();
   }
+  if (canSkip() && !state.won) hudText("STUCK? ESC, THEN SKIP ROOM", VW - 6, 24, "#ffd25a", "right", "8px KPixel");
   const hint = state.doorSpoke && def.afterDoor ? def.afterDoor : def.hint;
   if (hint && !state.won) {
     ctx.font = "8px KPixel";
@@ -1259,9 +1276,10 @@ function drawTitle() {
   spr("chars", Math.floor(animT * 2) % 2, VW / 2 - 12, y - 23);
   plainText("EVERY TIME SOMEONE SAYS IT, THE WORDS BECOME A PLATFORM.", VW / 2, 130, "#e8e4f0", "center", "8px KPixel");
   plainText("GET CAUGHT ON PURPOSE.", VW / 2, 141, "#ff8a6a", "center", "8px KPixel");
-  const firstOpen = Math.max(0, progress.best.findIndex((b) => b == null));
-  const cont = progress.best.filter((b) => b != null).length;
-  button(cont ? "CONTINUE" : "PLAY", VW / 2 - 50, 160, 100, 20, () => startLevel(cont >= LEVELS.length ? 0 : firstOpen));
+  // continue at the first room neither cleared nor skipped
+  const firstOpen = LEVELS.findIndex((L, i) => progress.best[i] == null && !progress.skipped[i]);
+  const cont = LEVELS.some((L, i) => progress.best[i] != null || progress.skipped[i]);
+  button(cont ? "CONTINUE" : "PLAY", VW / 2 - 50, 160, 100, 20, () => startLevel(firstOpen < 0 ? 0 : firstOpen));
   button("LEVELS", VW / 2 - 50, 184, 100, 20, () => { state.mode = "select"; ui.focus = 0; });
   button("CREDITS", VW / 2 - 50, 208, 100, 20, () => { state.mode = "credits"; ui.focus = 0; });
   const blink = Math.floor(animT * 2) % 2 === 0;
@@ -1285,19 +1303,23 @@ function drawSelect() {
     if (best != null) {
       drawStars(x + cw / 2, y + 50, stars(best, L.par));
       plainText(`BEST ${best}  PAR ${L.par}`, x + cw / 2, y + 58, col, "center", "8px KPixel");
-    } else plainText(open ? `PAR ${L.par}` : "LOCKED", x + cw / 2, y + 48, col, "center", "8px KPixel");
+    } else plainText(!open ? "LOCKED" : progress.skipped[i] ? `SKIPPED  PAR ${L.par}` : `PAR ${L.par}`, x + cw / 2, y + 48, col, "center", "8px KPixel");
   });
   button("BACK", VW / 2 - 40, 226, 80, 20, () => { state.mode = "title"; ui.focus = 0; });
 }
 
 function drawPause() {
   dim(0.6);
-  plainText("PAUSED", VW / 2, 52, "#ffd25a", "center", "16px KPixel");
-  button("RESUME", VW / 2 - 55, 84, 110, 20, () => { state.mode = "play"; });
-  button("RESTART ROOM", VW / 2 - 55, 108, 110, 20, () => startLevel(state.levelIndex));
-  button("ALL ROOMS", VW / 2 - 55, 132, 110, 20, () => { state.mode = "select"; ui.focus = state.levelIndex; });
-  button(Sound.muted ? "SOUND: OFF" : "SOUND: ON", VW / 2 - 55, 156, 110, 20, () => Sound.toggleMute());
-  button("TITLE", VW / 2 - 55, 180, 110, 20, () => { state.mode = "title"; ui.focus = 0; loadLevel(0); });
+  const skip = canSkip() && !state.won;
+  let y = skip ? 72 : 84;
+  plainText("PAUSED", VW / 2, y - 32, "#ffd25a", "center", "16px KPixel");
+  const row = (label, act) => { button(label, VW / 2 - 55, y, 110, 20, act); y += 24; };
+  row("RESUME", () => { state.mode = "play"; });
+  row("RESTART ROOM", () => startLevel(state.levelIndex, false));
+  if (skip) row(state.levelIndex === LEVELS.length - 1 ? "SKIP TO THE END" : "SKIP ROOM", skipRoom);
+  row("ALL ROOMS", () => { state.mode = "select"; ui.focus = state.levelIndex; });
+  row(Sound.muted ? "SOUND: OFF" : "SOUND: ON", () => Sound.toggleMute());
+  row("TITLE", () => { state.mode = "title"; ui.focus = 0; loadLevel(0, true); });
 }
 
 function drawEnd() {
@@ -1306,11 +1328,11 @@ function drawEnd() {
   plainText("YOU GOT OUT.", VW / 2, 14, "#ffd25a", "center", "16px KPixel");
   let total = 0, par = 0, said = 0;
   LEVELS.forEach((L, i) => {
-    const r = state.results[i], best = r ? r.catches : progress.best[i];
+    const r = state.results[i], best = r && !r.skipped ? r.catches : progress.best[i];
     const y = 44 + i * 16;
     if (t < 0.3 + i * 0.12) return;
     plainText(`${i + 1}. ${L.name}`, 120, y, "#e8e4f0");
-    plainText(best == null ? "-" : `${best} / ${L.par}`, 300, y, best != null && best <= L.par ? "#9fe0a0" : "#ffb09a", "right");
+    plainText(best == null ? (progress.skipped[i] ? "SKIPPED" : "-") : `${best} / ${L.par}`, 300, y, best != null && best <= L.par ? "#9fe0a0" : "#ffb09a", "right");
     if (best != null) drawStars(340, y + 4, stars(best, L.par));
     total += best || 0; par += L.par; said += best || 0;
   });
@@ -1361,7 +1383,7 @@ function frame(now) {
 }
 
 Promise.all([loadImages(IMAGES), loadFonts(), Sound.preload()]).then(() => {
-  loadLevel(0);
+  loadLevel(0, true);
   canvas.focus();
   requestAnimationFrame(frame);
 });

@@ -247,7 +247,12 @@ function updateEntity(e, dt) {
 
 function watch(dt) {
   for (const e of level.ents) {
-    if (state.caught) { e.meter = Math.max(0, e.meter - dt * 2); continue; }
+    state.levelT += dt;
+  if (state.won) {
+    state.clearT += dt;
+    if (state.clearT > 0.7 && (pressed.has("confirm") || pressed.has("jump") || mouse.clicked) || state.clearT > 3.5)
+      loadLevel((state.levelIndex + 1) % LEVELS.length);
+  } else if (state.caught) { e.meter = Math.max(0, e.meter - dt * 2); continue; }
     if (sees(e, player)) {
       e.meter += dt / e.k.fill;
       if (e.meter >= 1) { e.meter = 1; caught(e); return; }
@@ -264,8 +269,9 @@ function caught(e) {
   shake(5);
   e.alert = 1.1;
   for (const o of level.ents) o.meter = 0;
-  const cx = player.x + player.w / 2, cy = player.y + player.h / 2;
-  addBubble(e.k.line, cx, cy, e.x < cx ? -1 : 1, true);
+  // the words land right under your feet, where you were standing (or jumping) when you were seen
+  const cx = player.x + player.w / 2, feet = player.y + player.h;
+  addBubble(e.k.line, cx, feet, e.x < cx ? -1 : 1, true);
 }
 
 // ---------- speech bubbles (they become platforms) ----------
@@ -278,11 +284,11 @@ function textWidth(t) {
   return Math.ceil(measureCtx.measureText(t).width / 2);
 }
 
-function addBubble(text, cx, cy, tail, counts) {
+function addBubble(text, cx, top, tail, counts) {
   const w = textWidth(text) + 10, h = BUBBLE_H;
   let x = cx - w / 2;
   x = Math.max(0, Math.min(level.pxW - w, x));
-  const b = { text, x, y: Math.round(cy - h / 2), w, h, t: 0, dying: 0, tail, counts, id: ++level.bubbleSeq };
+  const b = { text, x, y: Math.round(top), w, h, t: 0, dying: 0, tail, counts, id: ++level.bubbleSeq };
   level.bubbles.push(b);
   if (counts) {
     const cap = level.def.cap || 3;
@@ -386,41 +392,55 @@ function touchesSlime(p) {
   return false;
 }
 
-function updatePlayer(dt) {
-  const dir = (keys.has("right") ? 1 : 0) - (keys.has("left") ? 1 : 0);
-  const accel = player.onGround ? PHYS.accelGround : PHYS.accelAir;
+// one physics step for any body; inp = { dir, jump (held), down }
+function stepBody(p, inp, dt) {
+  const dir = inp.dir;
+  const accel = p.onGround ? PHYS.accelGround : PHYS.accelAir;
   if (dir) {
-    player.vx += dir * accel * dt;
-    player.vx = Math.max(-PHYS.runSpeed, Math.min(PHYS.runSpeed, player.vx));
-    player.face = dir;
-  } else if (player.onGround) {
+    p.vx += dir * accel * dt;
+    p.vx = Math.max(-PHYS.runSpeed, Math.min(PHYS.runSpeed, p.vx));
+    p.face = dir;
+  } else if (p.onGround) {
     const f = PHYS.friction * dt;
-    player.vx = Math.abs(player.vx) <= f ? 0 : player.vx - Math.sign(player.vx) * f;
+    p.vx = Math.abs(p.vx) <= f ? 0 : p.vx - Math.sign(p.vx) * f;
   } else {
-    player.vx *= 0.995;
+    p.vx *= 0.995;
   }
-
-  player.drop = (player.drop || 0) - dt;
-  if (keys.has("down") && player.onGround) player.drop = 0.18;
-  player.coyote = player.onGround ? PHYS.coyote : player.coyote - dt;
-  player.buffer -= dt;
-  if (player.buffer > 0 && player.coyote > 0) {
-    player.vy = -PHYS.jumpV;
-    player.buffer = 0;
-    player.coyote = 0;
-    player.onGround = false;
+  p.drop = (p.drop || 0) - dt;
+  if (inp.down && p.onGround) p.drop = 0.18;
+  p.coyote = p.onGround ? PHYS.coyote : p.coyote - dt;
+  p.buffer -= dt;
+  p.jumped = false;
+  if (p.buffer > 0 && p.coyote > 0) {
+    p.vy = -PHYS.jumpV;
+    p.buffer = 0;
+    p.coyote = 0;
+    p.onGround = false;
+    p.jumped = true;
   }
-  if (!keys.has("jump") && player.vy < 0) player.vy *= Math.pow(PHYS.jumpCut, dt * 30);
+  if (!inp.jump && p.vy < 0) p.vy *= Math.pow(PHYS.jumpCut, dt * 30);
+  const wasGround = p.onGround;
+  p.vy = Math.min(PHYS.maxFall, p.vy + PHYS.gravity * dt);
+  const vyBefore = p.vy;
+  moveX(p, p.vx * dt);
+  moveY(p, p.vy * dt);
+  p.landed = !wasGround && p.onGround ? vyBefore : 0;
+}
 
-  player.vy = Math.min(PHYS.maxFall, player.vy + PHYS.gravity * dt);
-  moveX(player, player.vx * dt);
-  moveY(player, player.vy * dt);
-
-  if (touchesSlime(player) || player.y > level.pxH) spawnPlayer();
+function atExit(p) {
   const e = level.exit;
-  if (e && player.x < e.x + e.w && player.x + player.w > e.x && player.y < e.y + e.h && player.y + player.h > e.y) {
-    state.won = true;
-  }
+  return e && p.x < e.x + e.w && p.x + p.w > e.x && p.y < e.y + e.h && p.y + p.h > e.y;
+}
+
+function updatePlayer(dt) {
+  const inp = {
+    dir: (keys.has("right") ? 1 : 0) - (keys.has("left") ? 1 : 0),
+    jump: keys.has("jump"),
+    down: keys.has("down"),
+  };
+  stepBody(player, inp, dt);
+  if (touchesSlime(player) || player.y > level.pxH) { spawnPlayer(); return; }
+  if (atExit(player)) levelCleared();
 }
 
 // ---------- camera ----------
@@ -437,11 +457,21 @@ function updateCamera(dt, snap) {
 }
 
 // ---------- game state ----------
-const state = { levelIndex: 0, won: false, catches: 0, caught: null, hitstop: 0 };
+const state = { levelIndex: 0, won: false, clearT: 0, catches: 0, caught: null, hitstop: 0, levelT: 0, results: [] };
+
+function levelCleared() {
+  if (state.won) return;
+  state.won = true;
+  state.clearT = 0;
+  state.results[state.levelIndex] = { catches: state.catches, par: LEVELS[state.levelIndex].par };
+}
+
+function stars(catches, par) { return catches <= par ? 3 : catches <= par + 2 ? 2 : 1; }
 
 function loadLevel(i) {
   state.levelIndex = i;
   state.won = false;
+  state.levelT = 0;
   state.catches = 0;
   state.caught = null;
   level = parseLevel(LEVELS[i]);
@@ -468,7 +498,7 @@ function update(dt) {
   if (state.caught) {
     state.caught.t += dt;
     if (state.caught.t > 0.8) { state.caught = null; spawnPlayer(); }
-  } else if (!state.won) {
+  } else {
     updatePlayer(dt);
     watch(dt);
   }
@@ -623,11 +653,50 @@ function render() {
   for (const b of level.bubbles) drawBubble(b, b === hover);
   if (!drawCaughtPlayer()) drawPlayer();
 
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = "#fff";
-  ctx.font = "20px monospace";
-  ctx.fillText(state.won ? "EXIT REACHED" : LEVELS[state.levelIndex].name, 16, 30);
-  ctx.fillText("CAUGHT " + state.catches, 16, 56);
+  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  drawHud();
+}
+
+function hudText(t, x, y, color, align, font) {
+  ctx.font = font || "8px KMini";
+  ctx.textAlign = align || "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = "rgba(20,16,34,0.9)";
+  ctx.fillText(t, x + 1, y + 1);
+  ctx.fillStyle = color || "#fff";
+  ctx.fillText(t, x, y);
+  ctx.textAlign = "left";
+}
+
+function drawHud() {
+  const def = LEVELS[state.levelIndex];
+  ctx.fillStyle = "rgba(20,16,34,0.55)";
+  ctx.fillRect(0, 0, VW, 20);
+  hudText(`${state.levelIndex + 1}. ${def.name}`, 6, 6, "#ffd25a");
+  const over = state.catches > def.par;
+  hudText(`CAUGHT ${state.catches}`, 250, 6, over ? "#ff8a6a" : "#ffffff", "right");
+  hudText(`PAR ${def.par}`, 260, 6, "#9fe0a0");
+  if (def.hint && !state.won) {
+    ctx.font = "8px KPixel";
+    const w = ctx.measureText(def.hint).width + 12;
+    ctx.fillStyle = "rgba(20,16,34,0.6)";
+    ctx.fillRect(VW / 2 - w / 2, VH - 17, w, 13);
+    hudText(def.hint, VW / 2, VH - 15, "#e8e4f0", "center", "8px KPixel");
+  }
+  if (state.won) {
+    const r = state.results[state.levelIndex], n = stars(r.catches, r.par);
+    const k = easeBack(state.clearT / 0.3);
+    ctx.save();
+    ctx.translate(VW / 2, VH / 2);
+    ctx.scale(k, k);
+    panel("panel", -90, -36, 180, 72, 8);
+    ctx.restore();
+    if (state.clearT > 0.15) {
+      hudText("YOU GOT OUT", VW / 2, VH / 2 - 28, "#2b2540", "center", "16px KPixel");
+      hudText(`CAUGHT ${r.catches}  PAR ${r.par}`, VW / 2, VH / 2 - 6, "#2b2540", "center");
+      hudText("*".repeat(n) + "-".repeat(3 - n), VW / 2, VH / 2 + 8, "#d08a20", "center", "16px KPixel");
+    }
+  }
 }
 
 // ---------- loop ----------
@@ -651,5 +720,9 @@ Promise.all([loadImages(IMAGES), loadFonts()]).then(() => {
   requestAnimationFrame(frame);
 });
 
-window.__game = { state, player, get level() { return level; }, loadLevel, addBubble };
+// testing hooks: run the real physics on a copy of the player, and ask a watcher what it sees
+window.__game = {
+  state, player, get level() { return level; }, loadLevel, addBubble, sees, stepBody, atExit, touchesSlime,
+  body(x, y) { return { x, y, w: player.w, h: player.h, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 }; },
+};
 })();

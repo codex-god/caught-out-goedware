@@ -1014,6 +1014,29 @@ function drawBubble(b, hover) {
   ctx.restore();
 }
 
+// while someone's meter fills, a faint outline shows where their words would land if it filled now
+function drawGhost() {
+  let e = null;
+  for (const o of level.ents) if (o.meter > 0 && (!e || o.meter > e.meter)) e = o;
+  if (!e || !e.k.watcher) return;
+  const w = textWidth(e.k.line) + 10;
+  let cx, top;
+  if (e.t === "cam") { cx = e.x; top = e.y + TILE / 2 + e.drop * TILE; }
+  else { cx = player.x + player.w / 2; top = player.y + player.h; }
+  const x = Math.round(Math.max(0, Math.min(level.pxW - w, cx - w / 2))), y = Math.round(top);
+  const pulse = 0.5 + 0.5 * Math.sin(animT * 18);
+  ctx.save();
+  ctx.globalAlpha = 0.12 + 0.22 * e.meter;
+  panel("panel", x, y, w, BUBBLE_H, 8);
+  ctx.globalAlpha = 0.35 + 0.45 * e.meter * (0.7 + 0.3 * pulse);
+  ctx.strokeStyle = e.meter > 0.66 ? "#ff5a46" : "#ffd25a";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 2]);
+  ctx.lineDashOffset = -animT * 12;
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, BUBBLE_H - 1);
+  ctx.restore();
+}
+
 function drawCaughtPlayer() {
   const c = state.caught;
   if (!c) return false;
@@ -1036,6 +1059,7 @@ function render() {
   for (const e of level.ents) drawEntity(e);
   const hover = state.caught || state.mode !== "play" ? null : bubbleAt(mouse.wx, mouse.wy);
   for (const b of level.bubbles) drawBubble(b, b === hover);
+  if (state.mode === "play" && !state.caught && !state.won) drawGhost();
   if (state.mode !== "title" && !drawCaughtPlayer()) drawPlayer();
   drawParticles();
   if (hover) {

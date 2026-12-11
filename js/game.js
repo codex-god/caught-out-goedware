@@ -48,8 +48,44 @@ window.addEventListener("keyup", (e) => {
 });
 window.addEventListener("blur", () => keys.clear());
 
+// ---------- assets ----------
+const IMG = {};
+function loadImages(list) {
+  return Promise.all(Object.entries(list).map(([k, src]) => new Promise((res) => {
+    const im = new Image();
+    im.onload = () => { IMG[k] = im; res(); };
+    im.onerror = () => { console.warn("missing image " + src); res(); };
+    im.src = src;
+  })));
+}
+const IMAGES = {
+  tiles: "assets/img/tiles.png",
+  ind: "assets/img/industrial.png",
+  chars: "assets/img/characters.png",
+  bg: "assets/img/backgrounds.png",
+};
+// sheet: [image key, tile size, columns]
+const SHEETS = { tiles: ["tiles", 18, 20], ind: ["ind", 18, 16], chars: ["chars", 24, 9], bg: ["bg", 24, 8] };
+function spr(sheet, i, x, y, flip, w, h) {
+  const [k, sz, cols] = SHEETS[sheet];
+  const im = IMG[k];
+  if (!im) return;
+  const sx = (i % cols) * sz, sy = Math.floor(i / cols) * sz;
+  w = w || sz; h = h || sz;
+  if (flip) {
+    ctx.save();
+    ctx.translate(Math.round(x) + w, Math.round(y));
+    ctx.scale(-1, 1);
+    ctx.drawImage(im, sx, sy, sz, sz, 0, 0, w, h);
+    ctx.restore();
+  } else {
+    ctx.drawImage(im, sx, sy, sz, sz, Math.round(x), Math.round(y), w, h);
+  }
+}
+
 // ---------- level ----------
 let level = null;
+let animT = 0;
 
 function parseLevel(def) {
   const rows = def.map;
@@ -76,6 +112,25 @@ function tileAt(tx, ty) {
   return level.tiles[ty][tx];
 }
 const isSolid = (c) => c === "#" || c === "=";
+
+// decoration characters (not solid): sheet, index
+const DECOR = {
+  b: ["ind", 9], k: ["ind", 25], w: ["ind", 42], c: ["ind", 24], l: ["ind", 65], r: ["ind", 64],
+  p: ["ind", 75], t: ["ind", 41], s: ["tiles", 86],
+};
+
+// industrial ground autotile: row by vertical neighbours, column by horizontal neighbours
+function groundIndex(tx, ty) {
+  const s = (x, y) => tileAt(x, y) === "#";
+  const up = s(tx, ty - 1), down = s(tx, ty + 1), l = s(tx - 1, ty), r = s(tx + 1, ty);
+  const col = l && r ? 2 : r ? 1 : l ? 3 : 0;
+  const row = !up && !down ? 0 : !up ? 16 : down ? 32 : 48;
+  return row + col;
+}
+function girderIndex(tx, ty) {
+  const l = tileAt(tx - 1, ty) === "=", r = tileAt(tx + 1, ty) === "=";
+  return l && r ? 5 : r ? 4 : l ? 6 : 5;
+}
 
 // ---------- player ----------
 const player = { x: 0, y: 0, w: 12, h: 18, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 };
@@ -186,28 +241,67 @@ function loadLevel(i) {
 function update(dt) {
   if (pressed.has("jump")) player.buffer = PHYS.buffer;
   if (pressed.has("restart")) loadLevel(state.levelIndex);
+  animT += dt;
   if (!state.won) updatePlayer(dt);
   updateCamera(dt, false);
 }
 
 // ---------- render ----------
-const COLORS = { "#": "#5a4a6a", "=": "#c0603a", "~": "#4fd26a" };
+function drawBackground() {
+  // night sky: Kenney background tiles, darkened, slow parallax
+  const T = 48; // background tiles drawn at 2x (24px -> 48 world px)
+  const px = cam.x * 0.25, horizon = 120 - cam.y * 0.1;
+  const first = Math.floor(px / T), off = px - first * T;
+  for (let i = 0; i * T - off < VW; i++) {
+    const x = i * T - off, col = (((first + i) % 4) + 4) % 4;
+    for (let y = horizon - T * 3; y < horizon; y += T) spr("bg", col, x, y, false, T, T);
+    spr("bg", 8 + col, x, horizon, false, T, T);
+    for (let y = horizon + T; y < VH + T; y += T) spr("bg", 16 + col, x, y, false, T, T);
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = "#3b3463";
+  ctx.fillRect(0, 0, VW, VH);
+  ctx.restore();
+  ctx.fillStyle = "rgba(20,16,34,0.35)";
+  ctx.fillRect(0, 0, VW, VH);
+}
+
+function drawTiles() {
+  const x0 = Math.floor(cam.x / TILE) - 1, x1 = Math.ceil((cam.x + VW) / TILE);
+  for (let ty = 0; ty < level.h; ty++)
+    for (let tx = Math.max(0, x0); tx <= Math.min(level.w - 1, x1); tx++) {
+      const c = level.tiles[ty][tx], X = tx * TILE, Y = ty * TILE;
+      if (c === "#") spr("ind", groundIndex(tx, ty), X, Y);
+      else if (c === "=") spr("ind", girderIndex(tx, ty), X, Y);
+      else if (c === "~") spr("ind", tileAt(tx, ty - 1) === "~" ? 45 : 13, X, Y);
+      else if (DECOR[c]) spr(DECOR[c][0], DECOR[c][1], X, Y);
+    }
+}
+
+function drawExit() {
+  const e = level.exit;
+  if (!e) return;
+  spr("tiles", 110, e.x, e.y - TILE);
+  spr("tiles", 130, e.x, e.y);
+  spr("tiles", 150, e.x, e.y + TILE);
+}
+
+function drawPlayer() {
+  const moving = Math.abs(player.vx) > 10 && player.onGround;
+  const frame = !player.onGround ? 1 : moving ? (Math.floor(animT * 8) % 2) : 0;
+  const x = player.x + player.w / 2 - 12, y = player.y + player.h - 24 + 1;
+  spr("chars", frame, x, y, player.face < 0);
+}
 
 function render() {
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = "#1d1a29";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = false;
+  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  drawBackground();
   ctx.setTransform(SCALE, 0, 0, SCALE, -Math.round(cam.x * SCALE), -Math.round(cam.y * SCALE));
-
-  const x0 = Math.floor(cam.x / TILE), x1 = Math.ceil((cam.x + VW) / TILE);
-  for (let ty = 0; ty < level.h; ty++)
-    for (let tx = x0; tx <= x1; tx++) {
-      const c = tileAt(tx, ty);
-      if (COLORS[c]) { ctx.fillStyle = COLORS[c]; ctx.fillRect(tx * TILE, ty * TILE, TILE, TILE); }
-    }
-  if (level.exit) { ctx.fillStyle = "#e0b040"; ctx.fillRect(level.exit.x, level.exit.y, level.exit.w, level.exit.h); }
-  ctx.fillStyle = "#7de07d";
-  ctx.fillRect(Math.round(player.x), Math.round(player.y), player.w, player.h);
+  drawTiles();
+  drawExit();
+  drawPlayer();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#fff";
@@ -229,9 +323,11 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-loadLevel(0);
-canvas.focus();
-requestAnimationFrame(frame);
+loadImages(IMAGES).then(() => {
+  loadLevel(0);
+  canvas.focus();
+  requestAnimationFrame(frame);
+});
 
 window.__game = { state, player, get level() { return level; }, loadLevel };
 })();

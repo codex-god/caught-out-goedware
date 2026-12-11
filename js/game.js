@@ -36,10 +36,12 @@ const KEYMAP = {
   Enter: "confirm",
 };
 window.addEventListener("keydown", (e) => {
+  Sound.unlock();
   const a = KEYMAP[e.code];
   if (!a) return;
   e.preventDefault();
   if (!keys.has(a)) pressed.add(a);
+  if (a === "mute" && !e.repeat) Sound.toggleMute();
   keys.add(a);
 });
 window.addEventListener("keyup", (e) => {
@@ -63,6 +65,9 @@ const IMAGES = {
   ind: "assets/img/industrial.png",
   chars: "assets/img/characters.png",
   bg: "assets/img/backgrounds.png",
+  iconOn: "assets/img/icons/audioOn.png",
+  iconOff: "assets/img/icons/audioOff.png",
+  iconRestart: "assets/img/icons/return.png",
   panel: "assets/img/ui/panel-grey.png",
   panelRed: "assets/img/ui/outline-red.png",
 };
@@ -299,6 +304,7 @@ function watch(dt) {
       continue;
     }
     if (sees(e, player)) {
+      if (e.meter === 0) Sound.play("huh", 0.4, e.t === "dog" ? 1.5 : 1);
       e.meter += dt / e.k.fill;
       if (e.meter >= 1) { e.meter = 1; caught(e); return; }
     } else {
@@ -309,6 +315,9 @@ function watch(dt) {
 
 function caught(e) {
   state.catches++;
+  Sound.play("thud", 0.7);
+  Sound.play(e.t === "cam" ? "camera" : e.t === "laser" ? "laser" : "caught", 0.5, e.t === "dog" ? 1.4 : 1);
+  Sound.duck(1.0);
   state.caught = { t: 0, by: e };
   state.hitstop = 0.08;
   shake(5);
@@ -320,16 +329,19 @@ function caught(e) {
 function placeWords(e, cx, feet) {
   if (e.t === "cam") {
     // a camera can't follow you: its line always appears under the camera
-    if (e.bubble && !e.bubble.dying) { e.bubble.t = 0; return; }
+    if (e.bubble && !e.bubble.dying) { e.bubble.t = 0; e.bubble.shown = 0; return; }
     e.bubble = addBubble(e.k.line, e.x, e.y + TILE / 2 + e.drop * TILE, 0, true);
+    e.bubble.voice = 0.75;
   } else if (e.t === "laser") {
     // the alarm's words drop from where you broke the beam and stack on whatever is below
     const b = addBubble(e.k.line, e.x, feet - BUBBLE_H, 0, true);
+    b.voice = 0.85;
     b.falling = true;
     b.vy = 0;
   } else {
     // the words land right under your feet, where you were standing (or jumping) when you were seen
-    addBubble(e.k.line, cx, feet, e.x < cx ? -1 : 1, true);
+    const b = addBubble(e.k.line, cx, feet, e.x < cx ? -1 : 1, true);
+    b.voice = e.t === "dog" ? 1.7 : 1;
   }
 }
 
@@ -339,7 +351,10 @@ function doorSpeaks(e) {
   state.hitstop = 0.1;
   state.doorSpoke = true;
   state.doorT = state.levelT;
-  addBubble(e.k.line, e.x + TILE / 2, e.y - 2 * TILE - 4, 0, false);
+  const b = addBubble(e.k.line, e.x + TILE / 2, e.y - 2 * TILE - 4, 0, false);
+  b.voice = 0.55;
+  Sound.play("bell", 0.6);
+  Sound.duck(2.5);
 }
 
 // ---------- speech bubbles (they become platforms) ----------
@@ -369,6 +384,7 @@ function addBubble(text, cx, top, tail, counts) {
 function dissolve(b) {
   if (b.dying) return;
   b.dying = 0.0001;
+  Sound.play("dissolve", 0.4);
 }
 
 function solidBubbles() { return level.bubbles.filter((b) => !b.dying && !b.falling); }
@@ -394,6 +410,13 @@ function updateBubbles(dt) {
   for (const b of level.bubbles) {
     b.t += dt;
     if (b.dying) b.dying += dt;
+    // a little voice blip for every other letter as it appears
+    const shown = Math.min(b.text.length, Math.floor(b.t / 0.022) + 1);
+    if (!b.dying && shown > (b.shown || 0)) {
+      for (let i = b.shown || 0; i < shown; i++)
+        if (i % 2 === 0 && b.text[i] !== " ") Sound.play("blip", 0.22, (b.voice || 1) * (0.9 + Math.random() * 0.3));
+      b.shown = shown;
+    }
     if (b.falling && !b.dying) {
       b.vy = Math.min(500, b.vy + 900 * dt);
       const prev = b.y + b.h, next = prev + b.vy * dt;
@@ -403,6 +426,7 @@ function updateBubbles(dt) {
         b.falling = false;
         b.landT = 0;
         shake(2);
+        Sound.play("stack", 0.5);
       } else {
         b.y += b.vy * dt;
         if (b.y > level.pxH) dissolve(b);
@@ -423,6 +447,7 @@ function bubbleAt(wx, wy) {
 
 function popBubble(b) {
   state.catches++;
+  Sound.play("pop", 0.6);
   dissolve(b);
   shake(2);
 }
@@ -539,7 +564,13 @@ function updatePlayer(dt) {
     down: keys.has("down"),
   };
   stepBody(player, inp, dt);
-  if (touchesSlime(player) || player.y > level.pxH) { spawnPlayer(); return; }
+  if (player.jumped) Sound.play("jump", 0.35, 0.95 + Math.random() * 0.1);
+  if (player.landed > 120) Sound.play("land", Math.min(0.5, player.landed / 800), 1.1);
+  if (player.onGround && Math.abs(player.vx) > 40) {
+    player.stepT = (player.stepT || 0) - dt;
+    if (player.stepT <= 0) { player.stepT = 0.27; Sound.play("step" + Math.floor(Math.random() * 5), 0.22, 1.2); }
+  } else player.stepT = 0.05;
+  if (touchesSlime(player) || player.y > level.pxH) { Sound.play("splash", 0.6); spawnPlayer(); Sound.play("respawn", 0.25); return; }
   if (atExit(player)) levelCleared();
 }
 
@@ -563,6 +594,8 @@ function levelCleared() {
   if (state.won) return;
   state.won = true;
   state.clearT = 0;
+  Sound.play(state.levelIndex === LEVELS.length - 1 ? "ending" : "clear", 0.6);
+  Sound.duck(3);
   state.results[state.levelIndex] = { catches: state.catches, par: LEVELS[state.levelIndex].par };
 }
 
@@ -597,6 +630,7 @@ function update(dt) {
   animT += dt;
   for (const e of level.ents) updateEntity(e, dt);
   updateBubbles(dt);
+  Sound.setTension(level.ents.some((e) => e.meter > 0) ? 1 : 0);
   state.levelT += dt;
   if (state.won) {
     state.clearT += dt;
@@ -604,7 +638,7 @@ function update(dt) {
       loadLevel((state.levelIndex + 1) % LEVELS.length);
   } else if (state.caught) {
     state.caught.t += dt;
-    if (state.caught.t > 0.8) { state.caught = null; spawnPlayer(); }
+    if (state.caught.t > 0.8) { state.caught = null; spawnPlayer(); Sound.play("respawn", 0.3); }
   } else {
     updatePlayer(dt);
     watch(dt);
@@ -622,7 +656,23 @@ function mousePos(ev) {
   mouse.wy = mouse.y + cam.y;
 }
 canvas.addEventListener("mousemove", mousePos);
-canvas.addEventListener("mousedown", (ev) => { mousePos(ev); mouse.clicked = true; canvas.focus(); });
+canvas.addEventListener("mousedown", (ev) => {
+  Sound.unlock();
+  mousePos(ev);
+  canvas.focus();
+  const btn = hudButtonAt(mouse.x, mouse.y);
+  if (btn) { btn.act(); Sound.play("click", 0.5); return; }
+  mouse.clicked = true;
+});
+
+// HUD buttons (screen space, 480x270)
+const HUD_BUTTONS = [
+  { x: VW - 20, y: 3, w: 15, h: 15, icon: () => (Sound.muted ? "iconOff" : "iconOn"), act: () => Sound.toggleMute() },
+  { x: VW - 38, y: 3, w: 15, h: 15, icon: () => "iconRestart", act: () => loadLevel(state.levelIndex) },
+];
+function hudButtonAt(x, y) {
+  return HUD_BUTTONS.find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;
+}
 
 // ---------- render ----------
 function drawBackground() {
@@ -828,6 +878,14 @@ function drawHud() {
   const over = state.catches > def.par;
   hudText(`CAUGHT ${state.catches}`, 250, 6, over ? "#ff8a6a" : "#ffffff", "right");
   hudText(`PAR ${def.par}`, 260, 6, "#9fe0a0");
+  for (const b of HUD_BUTTONS) {
+    const hot = hudButtonAt(mouse.x, mouse.y) === b;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = hot ? 1 : 0.75;
+    if (IMG[b.icon()]) ctx.drawImage(IMG[b.icon()], b.x, b.y, b.w, b.h);
+    ctx.restore();
+  }
   const hint = state.doorSpoke && def.afterDoor ? def.afterDoor : def.hint;
   if (hint && !state.won) {
     ctx.font = "8px KPixel";
@@ -867,7 +925,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-Promise.all([loadImages(IMAGES), loadFonts()]).then(() => {
+Promise.all([loadImages(IMAGES), loadFonts(), Sound.preload()]).then(() => {
   loadLevel(0);
   canvas.focus();
   requestAnimationFrame(frame);
@@ -875,7 +933,7 @@ Promise.all([loadImages(IMAGES), loadFonts()]).then(() => {
 
 // testing hooks: run the real physics on a copy of the player, and ask a watcher what it sees
 window.__game = {
-  state, player, get level() { return level; }, loadLevel, addBubble, sees, stepBody, atExit, touchesSlime, placeWords, doorSpeaks,
+  state, player, Sound, get level() { return level; }, loadLevel, addBubble, sees, stepBody, atExit, touchesSlime, placeWords, doorSpeaks,
   settle() { for (let i = 0; i < 400; i++) updateBubbles(1 / 120); },
   body(x, y) { return { x, y, w: player.w, h: player.h, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 }; },
 };

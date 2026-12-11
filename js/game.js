@@ -320,7 +320,9 @@ function caught(e) {
   Sound.duck(1.0);
   state.caught = { t: 0, by: e };
   state.hitstop = 0.08;
+  state.flash = 1;
   shake(5);
+  burst(player.x + player.w / 2, player.y + player.h / 2, 12, { colors: ["#ff5a46", "#ffd25a", "#ffffff"], spread: 70, up: 70, grav: 120, life: 0.5 });
   e.alert = 1.1;
   for (const o of level.ents) o.meter = 0;
   placeWords(e, player.x + player.w / 2, player.y + player.h);
@@ -452,9 +454,36 @@ function popBubble(b) {
   shake(2);
 }
 
-// ---------- juice: shake ----------
+// ---------- juice: shake, particles, squash, fades ----------
 const shakeState = { amt: 0 };
 function shake(a) { shakeState.amt = Math.max(shakeState.amt, a); }
+
+let particles = [];
+function burst(x, y, n, opts) {
+  const o = Object.assign({ spread: 40, up: 30, life: 0.4, colors: ["#d9cbb8", "#b9a891", "#efe6d8"], size: 2, grav: 200 }, opts);
+  for (let i = 0; i < n; i++) {
+    particles.push({
+      x, y, vx: (Math.random() - 0.5) * o.spread * 2, vy: -Math.random() * o.up,
+      life: o.life * (0.6 + Math.random() * 0.6), t: 0, c: o.colors[i % o.colors.length], s: o.size, g: o.grav,
+    });
+  }
+}
+function updateParticles(dt) {
+  for (const p of particles) { p.t += dt; p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  particles = particles.filter((p) => p.t < p.life);
+}
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
+    ctx.fillStyle = p.c;
+    ctx.fillRect(Math.round(p.x), Math.round(p.y), p.s, p.s);
+  }
+  ctx.globalAlpha = 1;
+}
+
+const squash = { x: 1, y: 1 };
+function setSquash(x, y) { squash.x = x; squash.y = y; }
+let fade = { t: 1, dur: 0.4 };
 
 // ---------- player ----------
 const player = { x: 0, y: 0, w: 12, h: 18, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 };
@@ -464,6 +493,8 @@ function spawnPlayer() {
   player.y = level.start.y - player.h;
   player.vx = player.vy = 0;
   player.onGround = false;
+  player.spawnT = 0;
+  if (level.ready) burst(player.x + player.w / 2, player.y + player.h / 2, 10, { colors: ["#9cf0a8", "#ffffff", "#7de07d"], spread: 50, up: 60, grav: 60, life: 0.5 });
 }
 
 function overlapsSolid(x, y, w, h) {
@@ -564,13 +595,32 @@ function updatePlayer(dt) {
     down: keys.has("down"),
   };
   stepBody(player, inp, dt);
-  if (player.jumped) Sound.play("jump", 0.35, 0.95 + Math.random() * 0.1);
-  if (player.landed > 120) Sound.play("land", Math.min(0.5, player.landed / 800), 1.1);
+  if (player.jumped) {
+    Sound.play("jump", 0.35, 0.95 + Math.random() * 0.1);
+    setSquash(0.75, 1.3);
+    burst(player.x + player.w / 2, player.y + player.h, 5, { spread: 30, up: 10 });
+  }
+  if (player.landed > 120) {
+    Sound.play("land", Math.min(0.5, player.landed / 800), 1.1);
+    const k = Math.min(1, player.landed / 400);
+    setSquash(1 + 0.35 * k, 1 - 0.3 * k);
+    burst(player.x + player.w / 2, player.y + player.h, 4 + Math.round(6 * k), { spread: 45, up: 20 });
+  }
   if (player.onGround && Math.abs(player.vx) > 40) {
     player.stepT = (player.stepT || 0) - dt;
-    if (player.stepT <= 0) { player.stepT = 0.27; Sound.play("step" + Math.floor(Math.random() * 5), 0.22, 1.2); }
+    if (player.stepT <= 0) {
+      player.stepT = 0.27;
+      Sound.play("step" + Math.floor(Math.random() * 5), 0.22, 1.2);
+      burst(player.x + player.w / 2 - player.face * 4, player.y + player.h, 2, { spread: 12, up: 8, life: 0.3 });
+    }
   } else player.stepT = 0.05;
-  if (touchesSlime(player) || player.y > level.pxH) { Sound.play("splash", 0.6); spawnPlayer(); Sound.play("respawn", 0.25); return; }
+  if (touchesSlime(player) || player.y > level.pxH) {
+    Sound.play("splash", 0.6);
+    burst(player.x + player.w / 2, player.y + player.h - 4, 14, { colors: ["#3ed26a", "#2a9f55", "#9cf0a8"], spread: 60, up: 120, size: 3, grav: 500 });
+    spawnPlayer();
+    Sound.play("respawn", 0.25);
+    return;
+  }
   if (atExit(player)) levelCleared();
 }
 
@@ -612,7 +662,10 @@ function loadLevel(i) {
   level.ents = (LEVELS[i].ents || []).map(makeEntity);
   level.bubbles = [];
   level.bubbleSeq = 0;
+  particles = [];
+  fade = { t: 0, dur: 0.45 };
   spawnPlayer();
+  level.ready = true;
   updateCamera(0, true);
 }
 
@@ -626,8 +679,14 @@ function update(dt) {
     if (b) popBubble(b);
   }
   shakeState.amt = Math.max(0, shakeState.amt - dt * 20);
+  fade.t += dt;
+  state.flash = Math.max(0, (state.flash || 0) - dt * 4);
   if (state.hitstop > 0) { state.hitstop -= dt; return; }
   animT += dt;
+  updateParticles(dt);
+  squash.x += (1 - squash.x) * Math.min(1, dt * 14);
+  squash.y += (1 - squash.y) * Math.min(1, dt * 14);
+  player.spawnT = (player.spawnT || 0) + dt;
   for (const e of level.ents) updateEntity(e, dt);
   updateBubbles(dt);
   Sound.setTension(level.ents.some((e) => e.meter > 0) ? 1 : 0);
@@ -693,6 +752,14 @@ function drawBackground() {
   ctx.restore();
   ctx.fillStyle = "rgba(20,16,34,0.35)";
   ctx.fillRect(0, 0, VW, VH);
+  // far girders of the building, slower than the level
+  const gx = cam.x * 0.5, span = 126;
+  ctx.globalAlpha = 0.22;
+  for (let x = -(gx % span) - span; x < VW + span; x += span) {
+    for (let y = 18; y < VH; y += TILE) spr("ind", y === 18 ? 36 : 52, x, y - (cam.y * 0.5) % TILE);
+    spr("ind", 4, x - 18, 30); spr("ind", 5, x, 30); spr("ind", 6, x + 18, 30);
+  }
+  ctx.globalAlpha = 1;
 }
 
 function drawTiles() {
@@ -728,8 +795,32 @@ function drawExit() {
 function drawPlayer() {
   const moving = Math.abs(player.vx) > 10 && player.onGround;
   const frame = !player.onGround ? 1 : moving ? (Math.floor(animT * 8) % 2) : 0;
-  const x = player.x + player.w / 2 - 12, y = player.y + player.h - 24 + 1;
-  spr("chars", frame, x, y, player.face < 0);
+  const pop = player.spawnT < 0.2 ? easeBack(player.spawnT / 0.2) : 1;
+  const fx = player.x + player.w / 2, fy = player.y + player.h + 1;
+  ctx.save();
+  ctx.translate(fx, fy);
+  ctx.scale(squash.x * pop, squash.y * pop);
+  spr("chars", frame, -12, -24, player.face < 0);
+  ctx.restore();
+  // how close someone is to spotting you
+  let m = 0;
+  for (const e of level.ents) if (e.meter > m) m = e.meter;
+  if (m > 0) {
+    const px = Math.round(player.x + player.w / 2), py = Math.round(player.y - 12);
+    const s = 1 + m * 0.6 + (m > 0.66 ? Math.sin(animT * 60) * 0.15 : 0);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(s, s);
+    ctx.font = "16px KPixel";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#14101f";
+    ctx.fillText(m > 0.66 ? "!" : "?", 1, 1);
+    ctx.fillStyle = m > 0.66 ? "#ff5a46" : "#ffd25a";
+    ctx.fillText(m > 0.66 ? "!" : "?", 0, 0);
+    ctx.restore();
+    ctx.textAlign = "left";
+  }
 }
 
 function drawLaser(e) {
@@ -776,6 +867,7 @@ function drawEntity(e) {
   if (e.t === "cam") {
     spr("ind", 58, e.x - 9, e.y - 27);
     spr("ind", 99, e.x - 9, e.y - 9);
+    if (e.alert > 0) badge(e.x + 12, e.y - 8, "!", "#ff5a46", (1.1 - e.alert) / 0.15);
     const blink = e.alert > 0 || e.meter > 0 ? "#ff5a46" : (Math.floor(animT * 2) % 2 ? "#ff5a46" : "#5a2a2a");
     ctx.fillStyle = blink;
     ctx.fillRect(e.x + 3, e.y - 7, 2, 2);
@@ -789,14 +881,33 @@ function drawEntity(e) {
   }
   const walking = e.speed && e.pause <= 0 && e.look <= 0 && e.alert <= 0;
   const f = e.k.frames[walking ? Math.floor(e.walkT * 6) % 2 : 0];
-  const bob = walking ? 0 : 0;
-  spr("chars", f, e.x - 12, e.y - 24 + 1 + bob, e.dir < 0);
+  const bob = walking ? -Math.abs(Math.sin(e.walkT * 9)) * 1.5 : 0;
+  // double-take: glance back over the shoulder, then turn
+  const face = e.look > 0 && e.look < 0.2 ? -e.dir : e.dir;
+  spr("chars", f, e.x - 12, e.y - 24 + 1 + bob, face < 0);
+  if (e.look > 0) badge(e.x, e.y - 30, "?", "#ffd25a", 1 - e.look / 0.35);
+  if (e.alert > 0) badge(e.x, e.y - 30, "!", "#ff5a46", (1.1 - e.alert) / 0.15);
   if (e.meter > 0 && e.alert <= 0) {
     ctx.fillStyle = "rgba(20,16,34,0.8)";
     ctx.fillRect(e.x - 9, e.y - 31, 18, 4);
     ctx.fillStyle = e.meter > 0.66 ? "#ff5a46" : "#ffd25a";
     ctx.fillRect(e.x - 8, e.y - 30, 16 * e.meter, 2);
   }
+}
+
+function badge(x, y, ch, color, t) {
+  const k = easeBack(Math.max(0, Math.min(1, t)));
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  ctx.scale(k, k);
+  panel("panel", -6, -8, 12, 15, 8);
+  ctx.font = "16px KPixel";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = color === "#ffd25a" ? "#c28a10" : "#e2402e";
+  ctx.fillText(ch, 0.5, -1);
+  ctx.restore();
+  ctx.textAlign = "left";
 }
 
 function easeBack(t) { const c = 2.2; t = Math.min(1, t); return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); }
@@ -854,9 +965,28 @@ function render() {
   const hover = state.caught ? null : bubbleAt(mouse.wx, mouse.wy);
   for (const b of level.bubbles) drawBubble(b, b === hover);
   if (!drawCaughtPlayer()) drawPlayer();
+  drawParticles();
+  if (hover) {
+    ctx.font = "8px KPixel";
+    const tip = "CLICK TO POP  (+1 CAUGHT)", w = ctx.measureText(tip).width + 8;
+    const tx = Math.max(cam.x + 2, Math.min(cam.x + VW - w - 2, mouse.wx - w / 2)), ty = hover.y - 14;
+    ctx.fillStyle = "rgba(20,16,34,0.85)";
+    ctx.fillRect(tx, ty, w, 11);
+    ctx.fillStyle = "#ffd2c8";
+    ctx.textBaseline = "top";
+    ctx.fillText(tip, tx + 4, ty + 2);
+  }
 
   ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  if (state.flash > 0) {
+    ctx.fillStyle = `rgba(255,90,70,${0.25 * state.flash})`;
+    ctx.fillRect(0, 0, VW, VH);
+  }
   drawHud();
+  if (fade.t < fade.dur) {
+    ctx.fillStyle = `rgba(14,11,22,${1 - fade.t / fade.dur})`;
+    ctx.fillRect(0, 0, VW, VH);
+  }
 }
 
 function hudText(t, x, y, color, align, font) {

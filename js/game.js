@@ -247,12 +247,7 @@ function updateEntity(e, dt) {
 
 function watch(dt) {
   for (const e of level.ents) {
-    state.levelT += dt;
-  if (state.won) {
-    state.clearT += dt;
-    if (state.clearT > 0.7 && (pressed.has("confirm") || pressed.has("jump") || mouse.clicked) || state.clearT > 3.5)
-      loadLevel((state.levelIndex + 1) % LEVELS.length);
-  } else if (state.caught) { e.meter = Math.max(0, e.meter - dt * 2); continue; }
+    if (state.caught) { e.meter = Math.max(0, e.meter - dt * 2); continue; }
     if (sees(e, player)) {
       e.meter += dt / e.k.fill;
       if (e.meter >= 1) { e.meter = 1; caught(e); return; }
@@ -495,7 +490,12 @@ function update(dt) {
   animT += dt;
   for (const e of level.ents) updateEntity(e, dt);
   updateBubbles(dt);
-  if (state.caught) {
+  state.levelT += dt;
+  if (state.won) {
+    state.clearT += dt;
+    if ((state.clearT > 0.7 && (pressed.has("confirm") || pressed.has("jump") || mouse.clicked)) || state.clearT > 3.5)
+      loadLevel((state.levelIndex + 1) % LEVELS.length);
+  } else if (state.caught) {
     state.caught.t += dt;
     if (state.caught.t > 0.8) { state.caught = null; spawnPlayer(); }
   } else {

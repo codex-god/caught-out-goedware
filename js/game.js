@@ -742,6 +742,7 @@ function update(dt) {
     else if (state.mode === "select" || state.mode === "credits") { state.mode = "title"; ui.focus = 0; }
   }
   if (state.mode !== "play") {
+    Sound.setTension(0);
     uiInput();
     animT += dt;
     fade.t += dt;
@@ -769,7 +770,7 @@ function update(dt) {
   player.spawnT = (player.spawnT || 0) + dt;
   for (const e of level.ents) updateEntity(e, dt);
   updateBubbles(dt);
-  Sound.setTension(level.ents.some((e) => e.meter > 0) ? 1 : 0);
+  Sound.setTension(level.ents.reduce((m, e) => Math.max(m, e.meter > 0 ? 0.25 + 0.75 * e.meter : 0), 0));
   state.levelT += dt;
   state.roomT += dt;
   if (state.won) {

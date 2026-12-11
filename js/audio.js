@@ -68,6 +68,14 @@ const Sound = (() => {
       if (bar % 2 === 1 && TUNE[i] !== null) play("pluck", 0.35, 0.5 * semis(TUNE[i]), nextT, music);
       // hats: off-beats normally, every 16th when someone is about to spot you
       if (tension > 0 ? true : i % 4 === 2) play("tick", tension > 0 ? 0.35 : 0.18, tension > 0 ? 1.3 : 1, nextT, music);
+      // tension layer, louder the closer you are to being caught: a heartbeat kick and a high tremolo
+      // on the bar's root and fifth, rising a semitone once the meter turns red
+      if (tension > 0) {
+        const root = BASS[bar][0] + (tension > 0.66 ? 1 : 0);
+        if (i % 8 === 0) play("thud", 0.35 + 0.35 * tension, 0.55, nextT, music);
+        if (i % 8 === 2) play("thud", 0.2 + 0.25 * tension, 0.6, nextT, music);
+        play("pluck", 0.1 + 0.2 * tension, 0.5 * semis(root + 24 + (i % 2 ? 7 : 0)), nextT, music);
+      }
       nextT += STEP;
       step++;
     }
@@ -80,7 +88,7 @@ const Sound = (() => {
     timer = setInterval(schedule, 25);
   }
 
-  function setTension(t) { tension = t; }
+  function setTension(t) { tension = Math.max(0, Math.min(1, t)); }
 
   function duck(seconds) {
     if (!ctx) return;

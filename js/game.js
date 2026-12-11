@@ -35,8 +35,14 @@ const KEYMAP = {
   KeyR: "restart", Escape: "pause", KeyM: "mute",
   Enter: "confirm",
 };
+const MENU_KEYS = {
+  ArrowUp: "up", KeyW: "up", ArrowDown: "down", KeyS: "down", ArrowLeft: "left", KeyA: "left",
+  ArrowRight: "right", KeyD: "right", Enter: "ok", Space: "ok", NumpadEnter: "ok",
+};
+const menuPressed = new Set();
 window.addEventListener("keydown", (e) => {
   Sound.unlock();
+  if (MENU_KEYS[e.code] && !e.repeat) menuPressed.add(MENU_KEYS[e.code]);
   const a = KEYMAP[e.code];
   if (!a) return;
   e.preventDefault();
@@ -68,6 +74,11 @@ const IMAGES = {
   iconOn: "assets/img/icons/audioOn.png",
   iconOff: "assets/img/icons/audioOff.png",
   iconRestart: "assets/img/icons/return.png",
+  iconPause: "assets/img/icons/pause.png",
+  iconStar: "assets/img/icons/star.png",
+  btn: "assets/img/ui/panel-blue.png",
+  btnHot: "assets/img/ui/panel-yellow.png",
+  btnOff: "assets/img/ui/panel-grey-pressed.png",
   panel: "assets/img/ui/panel-grey.png",
   panelRed: "assets/img/ui/outline-red.png",
 };
@@ -638,12 +649,24 @@ function updateCamera(dt, snap) {
 }
 
 // ---------- game state ----------
-const state = { levelIndex: 0, won: false, clearT: 0, catches: 0, caught: null, hitstop: 0, levelT: 0, results: [] };
+const state = { mode: "title", levelIndex: 0, won: false, clearT: 0, catches: 0, caught: null, hitstop: 0, levelT: 0, results: [] };
+
+// best catches per level, kept in this browser
+const SAVE_KEY = "caught-out-progress-v1";
+const progress = (() => {
+  try { const p = JSON.parse(localStorage.getItem(SAVE_KEY)); if (p && Array.isArray(p.best)) return p; } catch (e) { /* private mode */ }
+  return { best: [] };
+})();
+function saveProgress() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(progress)); } catch (e) { /* ignore */ } }
+const unlocked = (i) => i === 0 || progress.best[i - 1] != null;
 
 function levelCleared() {
   if (state.won) return;
   state.won = true;
   state.clearT = 0;
+  const i = state.levelIndex;
+  if (progress.best[i] == null || state.catches < progress.best[i]) progress.best[i] = state.catches;
+  saveProgress();
   Sound.play(state.levelIndex === LEVELS.length - 1 ? "ending" : "clear", 0.6);
   Sound.duck(3);
   state.results[state.levelIndex] = { catches: state.catches, par: LEVELS[state.levelIndex].par };
@@ -669,7 +692,33 @@ function loadLevel(i) {
   updateCamera(0, true);
 }
 
+function nextLevel() {
+  if (state.levelIndex >= LEVELS.length - 1) { state.mode = "end"; ui.focus = 0; state.endT = 0; Sound.duck(4); return; }
+  loadLevel(state.levelIndex + 1);
+}
+
+function startLevel(i) {
+  state.mode = "play";
+  loadLevel(i);
+}
+
 function update(dt) {
+  mouse.wx = mouse.x + cam.x;
+  mouse.wy = mouse.y + cam.y;
+  if (pressed.has("pause")) {
+    if (state.mode === "play" && !state.won) { state.mode = "pause"; ui.focus = 0; }
+    else if (state.mode === "pause") state.mode = "play";
+    else if (state.mode === "select" || state.mode === "credits") { state.mode = "title"; ui.focus = 0; }
+  }
+  if (state.mode !== "play") {
+    uiInput();
+    animT += dt;
+    fade.t += dt;
+    state.endT = (state.endT || 0) + dt;
+    if (state.mode === "title") for (const e of level.ents) updateEntity(e, dt);
+    updateParticles(dt);
+    return;
+  }
   if (pressed.has("jump")) player.buffer = PHYS.buffer;
   if (pressed.has("restart")) loadLevel(state.levelIndex);
   mouse.wx = mouse.x + cam.x;
@@ -693,8 +742,8 @@ function update(dt) {
   state.levelT += dt;
   if (state.won) {
     state.clearT += dt;
-    if ((state.clearT > 0.7 && (pressed.has("confirm") || pressed.has("jump") || mouse.clicked)) || state.clearT > 3.5)
-      loadLevel((state.levelIndex + 1) % LEVELS.length);
+    if ((state.clearT > 0.7 && (pressed.has("confirm") || pressed.has("jump") || mouse.clicked)) || state.clearT > 4)
+      nextLevel();
   } else if (state.caught) {
     state.caught.t += dt;
     if (state.caught.t > 0.8) { state.caught = null; spawnPlayer(); Sound.play("respawn", 0.3); }
@@ -714,12 +763,14 @@ function mousePos(ev) {
   mouse.wx = mouse.x + cam.x;
   mouse.wy = mouse.y + cam.y;
 }
-canvas.addEventListener("mousemove", mousePos);
+canvas.addEventListener("mousemove", (ev) => { mousePos(ev); mouse.moved = true; });
+window.addEventListener("mouseup", () => { mouse.down = false; });
 canvas.addEventListener("mousedown", (ev) => {
   Sound.unlock();
   mousePos(ev);
+  mouse.down = true;
   canvas.focus();
-  const btn = hudButtonAt(mouse.x, mouse.y);
+  const btn = state.mode === "play" && !state.won ? hudButtonAt(mouse.x, mouse.y) : null;
   if (btn) { btn.act(); Sound.play("click", 0.5); return; }
   mouse.clicked = true;
 });
@@ -728,6 +779,7 @@ canvas.addEventListener("mousedown", (ev) => {
 const HUD_BUTTONS = [
   { x: VW - 20, y: 3, w: 15, h: 15, icon: () => (Sound.muted ? "iconOff" : "iconOn"), act: () => Sound.toggleMute() },
   { x: VW - 38, y: 3, w: 15, h: 15, icon: () => "iconRestart", act: () => loadLevel(state.levelIndex) },
+  { x: VW - 56, y: 3, w: 15, h: 15, icon: () => "iconPause", act: () => { state.mode = "pause"; ui.focus = 0; } },
 ];
 function hudButtonAt(x, y) {
   return HUD_BUTTONS.find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;
@@ -962,9 +1014,9 @@ function render() {
   drawExit();
   for (const e of level.ents) drawCone(e);
   for (const e of level.ents) drawEntity(e);
-  const hover = state.caught ? null : bubbleAt(mouse.wx, mouse.wy);
+  const hover = state.caught || state.mode !== "play" ? null : bubbleAt(mouse.wx, mouse.wy);
   for (const b of level.bubbles) drawBubble(b, b === hover);
-  if (!drawCaughtPlayer()) drawPlayer();
+  if (state.mode !== "title" && !drawCaughtPlayer()) drawPlayer();
   drawParticles();
   if (hover) {
     ctx.font = "8px KPixel";
@@ -982,7 +1034,9 @@ function render() {
     ctx.fillStyle = `rgba(255,90,70,${0.25 * state.flash})`;
     ctx.fillRect(0, 0, VW, VH);
   }
-  drawHud();
+  ui.buttons = [];
+  if (state.mode === "play" || state.mode === "pause") drawHud();
+  if (state.mode !== "play") drawScreen();
   if (fade.t < fade.dur) {
     ctx.fillStyle = `rgba(14,11,22,${1 - fade.t / fade.dur})`;
     ctx.fillRect(0, 0, VW, VH);
@@ -1033,11 +1087,203 @@ function drawHud() {
     panel("panel", -90, -36, 180, 72, 8);
     ctx.restore();
     if (state.clearT > 0.15) {
-      hudText("YOU GOT OUT", VW / 2, VH / 2 - 28, "#2b2540", "center", "16px KPixel");
-      hudText(`CAUGHT ${r.catches}  PAR ${r.par}`, VW / 2, VH / 2 - 6, "#2b2540", "center");
-      hudText("*".repeat(n) + "-".repeat(3 - n), VW / 2, VH / 2 + 8, "#d08a20", "center", "16px KPixel");
+      plainText("YOU GOT OUT", VW / 2, VH / 2 - 30, "#2b2540", "center", "16px KPixel");
+      plainText(`CAUGHT ${r.catches}   PAR ${r.par}`, VW / 2, VH / 2 - 10, "#5a5070", "center");
+      drawStars(VW / 2, VH / 2 + 8, n, state.clearT - 0.2);
+      plainText(n < 3 ? "R TO RETRY FOR PAR  -  ENTER FOR NEXT" : "ENTER FOR NEXT", VW / 2, VH / 2 + 22, "#8a80a0", "center", "8px KPixel");
     }
   }
+}
+
+// ---------- screens: title, level select, pause, end, credits ----------
+const ui = { buttons: [], focus: 0 };
+
+function plainText(t, x, y, color, align, font) {
+  ctx.font = font || "8px KMini";
+  ctx.textAlign = align || "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = color;
+  ctx.fillText(t, x, y);
+  ctx.textAlign = "left";
+}
+
+let goldStar = null, greyStar = null;
+function tintedIcon(key, color) {
+  const im = IMG[key];
+  if (!im) return null;
+  const c = document.createElement("canvas");
+  c.width = im.width; c.height = im.height;
+  const g = c.getContext("2d");
+  g.drawImage(im, 0, 0);
+  g.globalCompositeOperation = "source-in";
+  g.fillStyle = color;
+  g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
+
+function drawStars(cx, cy, n, t) {
+  goldStar = goldStar || tintedIcon("iconStar", "#f2b632");
+  greyStar = greyStar || tintedIcon("iconStar", "#c9c2d6");
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  for (let i = 0; i < 3; i++) {
+    const k = t === undefined ? 1 : easeBack((t - i * 0.12) / 0.25);
+    if (k <= 0) continue;
+    const s = 12 * k, x = cx + (i - 1) * 15;
+    ctx.drawImage(i < n ? goldStar : greyStar, x - s / 2, cy - s / 2, s, s);
+  }
+  ctx.restore();
+}
+
+function button(label, x, y, w, h, act, opts) {
+  opts = opts || {};
+  const idx = ui.buttons.length;
+  ui.buttons.push({ x, y, w, h, act, disabled: opts.disabled });
+  const hot = ui.focus === idx && !opts.disabled;
+  const press = hot && mouse.down ? 1 : 0;
+  ctx.globalAlpha = opts.disabled ? 0.45 : 1;
+  panel(opts.disabled ? "btnOff" : hot ? "btnHot" : "btn", x, y + press, w, h, 8);
+  ctx.globalAlpha = 1;
+  const col = opts.disabled ? "#8f8aa0" : hot ? "#4a3510" : "#ffffff";
+  plainText(label, x + w / 2, y + h / 2 - 4 + press, col, "center", opts.font);
+  return idx;
+}
+
+function uiInput() {
+  const n = ui.buttons.length;
+  if (!n) return;
+  // mouse hover moves focus
+  if (mouse.moved) {
+    const i = ui.buttons.findIndex((b) => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h);
+    if (i >= 0 && i !== ui.focus) { ui.focus = i; Sound.play("tick", 0.3, 1.4); }
+    mouse.moved = false;
+  }
+  const move = (d) => {
+    for (let k = 1; k <= n; k++) {
+      const j = (ui.focus + d * k + n * 10) % n;
+      if (!ui.buttons[j].disabled) { ui.focus = j; Sound.play("tick", 0.3, 1.4); return; }
+    }
+  };
+  if (menuPressed.has("down") || menuPressed.has("right")) move(1);
+  if (menuPressed.has("up") || menuPressed.has("left")) move(-1);
+  ui.focus = Math.min(ui.focus, n - 1);
+  let go = null;
+  if (menuPressed.has("ok")) go = ui.buttons[ui.focus];
+  if (mouse.clicked) {
+    go = ui.buttons.find((b) => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h) || null;
+  }
+  if (go && !go.disabled) { Sound.play("click", 0.5); go.act(); }
+}
+
+function dim(a) {
+  ctx.fillStyle = `rgba(14,11,22,${a})`;
+  ctx.fillRect(0, 0, VW, VH);
+}
+
+function drawScreen() {
+  if (state.mode === "title") drawTitle();
+  else if (state.mode === "select") drawSelect();
+  else if (state.mode === "pause") drawPause();
+  else if (state.mode === "end") drawEnd();
+  else if (state.mode === "credits") drawCredits();
+}
+
+function drawTitle() {
+  dim(0.45);
+  const bob = Math.sin(animT * 2) * 2;
+  plainText("CAUGHT OUT", VW / 2 + 2, 34 + bob + 2, "#14101f", "center", "32px KPixel");
+  plainText("CAUGHT OUT", VW / 2, 34 + bob, "#ffd25a", "center", "32px KPixel");
+  // the theme line as a speech bubble with our intruder standing on it
+  const line = LINE, w = textWidth(line) + 10, x = VW / 2 - w / 2, y = 108;
+  panel("panel", x, y, w, BUBBLE_H, 8);
+  ctx.font = BUBBLE_FONT; ctx.textBaseline = "middle"; ctx.fillStyle = "#2b2540";
+  ctx.fillText(line, x + 5, y + BUBBLE_H / 2 - 1);
+  spr("chars", Math.floor(animT * 2) % 2, VW / 2 - 12, y - 23);
+  plainText("EVERY TIME SOMEONE SAYS IT, THE WORDS BECOME A PLATFORM.", VW / 2, 130, "#e8e4f0", "center", "8px KPixel");
+  plainText("GET CAUGHT ON PURPOSE.", VW / 2, 141, "#ff8a6a", "center", "8px KPixel");
+  const firstOpen = Math.max(0, progress.best.findIndex((b) => b == null));
+  const cont = progress.best.filter((b) => b != null).length;
+  button(cont ? "CONTINUE" : "PLAY", VW / 2 - 50, 160, 100, 20, () => startLevel(cont >= LEVELS.length ? 0 : firstOpen));
+  button("LEVELS", VW / 2 - 50, 184, 100, 20, () => { state.mode = "select"; ui.focus = 0; });
+  button("CREDITS", VW / 2 - 50, 208, 100, 20, () => { state.mode = "credits"; ui.focus = 0; });
+  const blink = Math.floor(animT * 2) % 2 === 0;
+  plainText(Sound.running ? "SOUND ON  -  M TO MUTE" : (blink ? "CLICK OR PRESS ANY KEY: SOUND STARTS ON" : ""), VW / 2, 236, "#9fe0a0", "center", "8px KPixel");
+  plainText("MOVE A/D OR ARROWS   JUMP W/SPACE   R RETRY   ESC PAUSE   CLICK A BUBBLE TO POP IT", VW / 2, 252, "#b8b0c8", "center", "8px KPixel");
+}
+
+function drawSelect() {
+  dim(0.75);
+  plainText("CHOOSE A ROOM", VW / 2, 18, "#ffd25a", "center", "16px KPixel");
+  const cw = 104, ch = 70, gx = 10, x0 = (VW - (cw * 4 + gx * 3)) / 2, y0 = 50;
+  LEVELS.forEach((L, i) => {
+    const x = x0 + (i % 4) * (cw + gx), y = y0 + Math.floor(i / 4) * (ch + 10);
+    const open = unlocked(i);
+    button("", x, y, cw, ch, () => startLevel(i), { disabled: !open });
+    const hot = ui.focus === i && open;
+    const col = !open ? "#8f8aa0" : hot ? "#4a3510" : "#ffffff";
+    plainText(String(i + 1), x + cw / 2, y + 8, col, "center", "16px KPixel");
+    plainText(L.name, x + cw / 2, y + 30, col, "center");
+    const best = progress.best[i];
+    if (best != null) {
+      drawStars(x + cw / 2, y + 50, stars(best, L.par));
+      plainText(`BEST ${best}  PAR ${L.par}`, x + cw / 2, y + 58, col, "center", "8px KPixel");
+    } else plainText(open ? `PAR ${L.par}` : "LOCKED", x + cw / 2, y + 48, col, "center", "8px KPixel");
+  });
+  button("BACK", VW / 2 - 40, 226, 80, 20, () => { state.mode = "title"; ui.focus = 0; });
+}
+
+function drawPause() {
+  dim(0.6);
+  plainText("PAUSED", VW / 2, 52, "#ffd25a", "center", "16px KPixel");
+  button("RESUME", VW / 2 - 55, 84, 110, 20, () => { state.mode = "play"; });
+  button("RESTART ROOM", VW / 2 - 55, 108, 110, 20, () => startLevel(state.levelIndex));
+  button("ALL ROOMS", VW / 2 - 55, 132, 110, 20, () => { state.mode = "select"; ui.focus = state.levelIndex; });
+  button(Sound.muted ? "SOUND: OFF" : "SOUND: ON", VW / 2 - 55, 156, 110, 20, () => Sound.toggleMute());
+  button("TITLE", VW / 2 - 55, 180, 110, 20, () => { state.mode = "title"; ui.focus = 0; loadLevel(0); });
+}
+
+function drawEnd() {
+  dim(0.88);
+  const t = state.endT || 0;
+  plainText("YOU GOT OUT.", VW / 2, 14, "#ffd25a", "center", "16px KPixel");
+  let total = 0, par = 0, said = 0;
+  LEVELS.forEach((L, i) => {
+    const r = state.results[i], best = r ? r.catches : progress.best[i];
+    const y = 44 + i * 16;
+    if (t < 0.3 + i * 0.12) return;
+    plainText(`${i + 1}. ${L.name}`, 120, y, "#e8e4f0");
+    plainText(best == null ? "-" : `${best} / ${L.par}`, 300, y, best != null && best <= L.par ? "#9fe0a0" : "#ffb09a", "right");
+    if (best != null) drawStars(340, y + 4, stars(best, L.par));
+    total += best || 0; par += L.par; said += best || 0;
+  });
+  if (t > 1.5) {
+    plainText(`CAUGHT ${total} TIMES.  PAR ${par}.`, VW / 2, 178, "#ffffff", "center");
+    plainText(`${said + 1} TIMES, SOMEONE (OR SOMETHING) SAID YOU WEREN'T SUPPOSED TO BE HERE.`, VW / 2, 192, "#e8e4f0", "center", "8px KPixel");
+    plainText("YOU STOOD ON EVERY ONE OF THOSE WORDS ON THE WAY OUT.", VW / 2, 203, "#ff8a6a", "center", "8px KPixel");
+  }
+  button("ALL ROOMS", VW / 2 - 130, 224, 80, 20, () => { state.mode = "select"; ui.focus = 0; });
+  button("PLAY AGAIN", VW / 2 - 40, 224, 80, 20, () => startLevel(0));
+  button("CREDITS", VW / 2 + 50, 224, 80, 20, () => { state.mode = "credits"; ui.focus = 0; });
+}
+
+function drawCredits() {
+  dim(0.85);
+  plainText("CREDITS", VW / 2, 16, "#ffd25a", "center", "16px KPixel");
+  const lines = [
+    ["CAUGHT OUT", "#ffffff", "8px KMini"],
+    ["MADE FOR GOEDWARE GAME JAM COMMUNITY EDITION 2", "#e8e4f0"],
+    ["THEME: YOU'RE NOT SUPPOSED TO BE HERE", "#e8e4f0"],
+    ["", ""],
+    ["ASSETS BY KENNEY (KENNEY.NL), CC0", "#9fe0a0", "8px KMini"],
+    ["PIXEL PLATFORMER, PIXEL PLATFORMER INDUSTRIAL EXPANSION,", "#e8e4f0"],
+    ["PIXEL UI PACK, GAME ICONS, KENNEY FONTS (KENNEY PIXEL, MINI SQUARE),", "#e8e4f0"],
+    ["DIGITAL AUDIO, IMPACT SOUNDS, INTERFACE SOUNDS, MUSIC JINGLES", "#e8e4f0"],
+    ["", ""],
+    ["THE SNEAKING MUSIC IS ONE KENNEY PLUCK SOUND, PITCHED AND SEQUENCED IN CODE.", "#b8b0c8"],
+    ["NO OTHER ART OR AUDIO WAS USED.", "#b8b0c8"],
+  ];
+  lines.forEach(([t, c, f], i) => plainText(t, VW / 2, 46 + i * 14, c || "#fff", "center", f || "8px KPixel"));
+  button("BACK", VW / 2 - 40, 226, 80, 20, () => { state.mode = "title"; ui.focus = 0; });
 }
 
 // ---------- loop ----------
@@ -1048,6 +1294,7 @@ function frame(now) {
   while (acc >= STEP) {
     update(STEP);
     pressed.clear();
+    menuPressed.clear();
     mouse.clicked = false;
     acc -= STEP;
   }
@@ -1063,6 +1310,7 @@ Promise.all([loadImages(IMAGES), loadFonts(), Sound.preload()]).then(() => {
 
 // testing hooks: run the real physics on a copy of the player, and ask a watcher what it sees
 window.__game = {
+  startLevel, get mode() { return state.mode; }, progress,
   state, player, Sound, get level() { return level; }, loadLevel, addBubble, sees, stepBody, atExit, touchesSlime, placeWords, doorSpeaks,
   settle() { for (let i = 0; i < 400; i++) updateBubbles(1 / 120); },
   body(x, y) { return { x, y, w: player.w, h: player.h, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 }; },

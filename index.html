@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caught Out</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14121c; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  #game {
+    display: block;
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: min(100vh, calc(100vw * 9 / 16));
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    background: #1d1a29;
+    outline: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="540" tabindex="0"></canvas>
+<script src="js/levels.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>

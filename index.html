@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Caught Out</title>
+<meta name="description" content="A stealth platformer where every time you're told you're not supposed to be here, the words become a platform.">
+<link rel="icon" href="assets/img/icons/star.png">
 <style>
-  html, body { margin: 0; height: 100%; background: #14121c; overflow: hidden; }
+  html, body { margin: 0; height: 100%; background: #14121c; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
   body { display: flex; align-items: center; justify-content: center; }
   #game {
     display: block;
@@ -20,6 +22,7 @@
 </head>
 <body>
 <canvas id="game" width="960" height="540" tabindex="0"></canvas>
+<noscript style="color:#fff;font-family:sans-serif">Caught Out needs JavaScript to run.</noscript>
 <script src="js/levels.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/game.js"></script>

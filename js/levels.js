@@ -144,7 +144,7 @@ const LEVELS = [
     "dir": -1,
     "patrol": [
      11,
-     21
+     20
     ]
    }
   ]

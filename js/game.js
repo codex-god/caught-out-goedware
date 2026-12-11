@@ -32,7 +32,7 @@ const KEYMAP = {
   ArrowRight: "right", KeyD: "right",
   ArrowUp: "jump", KeyW: "jump", Space: "jump",
   ArrowDown: "down", KeyS: "down",
-  KeyR: "restart", Escape: "pause", KeyM: "mute",
+  KeyR: "restart", Escape: "pause", KeyP: "pause", KeyM: "mute", KeyF: "fullscreen",
   Enter: "confirm",
 };
 const MENU_KEYS = {
@@ -48,13 +48,27 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   if (!keys.has(a)) pressed.add(a);
   if (a === "mute" && !e.repeat) Sound.toggleMute();
+  if (a === "fullscreen" && !e.repeat) toggleFullscreen();
   keys.add(a);
 });
 window.addEventListener("keyup", (e) => {
   const a = KEYMAP[e.code];
   if (a) keys.delete(a);
 });
-window.addEventListener("blur", () => keys.clear());
+// losing focus (another tab, or clicking outside the itch.io frame) pauses the game
+function autoPause() {
+  keys.clear();
+  if (typeof state !== "undefined" && state.mode === "play" && !state.won) { state.mode = "pause"; ui.focus = 0; }
+}
+window.addEventListener("blur", autoPause);
+document.addEventListener("visibilitychange", () => { if (document.hidden) autoPause(); });
+
+function toggleFullscreen() {
+  const d = document;
+  if (d.fullscreenElement) { d.exitFullscreen && d.exitFullscreen(); return; }
+  const el = d.documentElement;
+  if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+}
 
 // ---------- assets ----------
 const IMG = {};
@@ -764,13 +778,16 @@ function mousePos(ev) {
   mouse.wy = mouse.y + cam.y;
 }
 canvas.addEventListener("mousemove", (ev) => { mousePos(ev); mouse.moved = true; });
+canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
 window.addEventListener("mouseup", () => { mouse.down = false; });
 canvas.addEventListener("mousedown", (ev) => {
   Sound.unlock();
   mousePos(ev);
   mouse.down = true;
+  window.focus();
   canvas.focus();
-  const btn = state.mode === "play" && !state.won ? hudButtonAt(mouse.x, mouse.y) : null;
+  let btn = hudButtonAt(mouse.x, mouse.y);
+  if (btn && btn !== HUD_BUTTONS[0] && !(state.mode === "play" && !state.won)) btn = null;   // the speaker works everywhere
   if (btn) { btn.act(); Sound.play("click", 0.5); return; }
   mouse.clicked = true;
 });
@@ -1180,12 +1197,23 @@ function dim(a) {
   ctx.fillRect(0, 0, VW, VH);
 }
 
+function drawMuteIcon() {
+  const b = HUD_BUTTONS[0];
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.globalAlpha = hudButtonAt(mouse.x, mouse.y) === b ? 1 : 0.75;
+  const im = IMG[b.icon()];
+  if (im) ctx.drawImage(im, b.x, b.y, b.w, b.h);
+  ctx.restore();
+}
+
 function drawScreen() {
   if (state.mode === "title") drawTitle();
   else if (state.mode === "select") drawSelect();
   else if (state.mode === "pause") drawPause();
   else if (state.mode === "end") drawEnd();
   else if (state.mode === "credits") drawCredits();
+  if (state.mode !== "pause") drawMuteIcon();
 }
 
 function drawTitle() {
@@ -1208,7 +1236,7 @@ function drawTitle() {
   button("CREDITS", VW / 2 - 50, 208, 100, 20, () => { state.mode = "credits"; ui.focus = 0; });
   const blink = Math.floor(animT * 2) % 2 === 0;
   plainText(Sound.running ? "SOUND ON  -  M TO MUTE" : (blink ? "CLICK OR PRESS ANY KEY: SOUND STARTS ON" : ""), VW / 2, 236, "#9fe0a0", "center", "8px KPixel");
-  plainText("MOVE A/D OR ARROWS   JUMP W/SPACE   R RETRY   ESC PAUSE   CLICK A BUBBLE TO POP IT", VW / 2, 252, "#b8b0c8", "center", "8px KPixel");
+  plainText("MOVE A/D OR ARROWS   JUMP W/SPACE   R RETRY   ESC PAUSE   F FULLSCREEN   CLICK A BUBBLE TO POP IT", VW / 2, 252, "#b8b0c8", "center", "8px KPixel");
 }
 
 function drawSelect() {

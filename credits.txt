@@ -2,14 +2,14 @@ Caught Out
 Made for GoedWare Game Jam Community Edition 2 (theme: "You're not supposed to be here").
 
 Art, audio and fonts: Kenney (www.kenney.nl), all CC0 1.0 (public domain)
-  - Pixel Platformer: intruder, guards, robot dog, doors, sky
+  - Pixel Platformer: intruder (recoloured, with an eye mask added for this game), guards, robot dog, doors, sky
   - Pixel Platformer Industrial Expansion: floors, girders, slime, crates, barrels, cameras, laser emitters, signs
   - Pixel UI Pack: speech bubbles, buttons, panels
   - Game Icons: sound, restart, pause, stars
   - Kenney Fonts: Kenney Pixel, Kenney Mini Square
   - Digital Audio: jump, alarm, camera, respawn
   - Impact Sounds: footsteps, landings, thuds, the door's bell
-  - Interface Sounds: letter blips, clicks, pops; the music is the pluck sound, pitched and sequenced in code
+  - Interface Sounds: letter blips, clicks, pops; the music is the pluck and tick sounds (and the Impact thud), pitched and sequenced in code
   - Music Jingles: level clear and ending
 
 License: https://creativecommons.org/publicdomain/zero/1.0/

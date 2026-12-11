@@ -84,6 +84,7 @@ const IMAGES = {
   tiles: "assets/img/tiles.png",
   ind: "assets/img/industrial.png",
   chars: "assets/img/characters.png",
+  intruder: "assets/img/intruder.png",
   bg: "assets/img/backgrounds.png",
   iconOn: "assets/img/icons/audioOn.png",
   iconOff: "assets/img/icons/audioOff.png",
@@ -120,7 +121,7 @@ function panel(key, x, y, w, h, c) {
       if (dw[q] > 0 && dh[r] > 0) ctx.drawImage(im, sx[q], sx[r], sw[q], sw[r], dx[q], dy[r], dw[q], dh[r]);
 }
 // sheet: [image key, tile size, columns]
-const SHEETS = { tiles: ["tiles", 18, 20], ind: ["ind", 18, 16], chars: ["chars", 24, 9], bg: ["bg", 24, 8] };
+const SHEETS = { tiles: ["tiles", 18, 20], ind: ["ind", 18, 16], chars: ["chars", 24, 9], intr: ["intruder", 24, 2], bg: ["bg", 24, 8] };
 function spr(sheet, i, x, y, flip, w, h) {
   const [k, sz, cols] = SHEETS[sheet];
   const im = IMG[k];
@@ -889,7 +890,7 @@ function drawPlayer() {
   ctx.save();
   ctx.translate(fx, fy);
   ctx.scale(squash.x * pop, squash.y * pop);
-  spr("chars", frame, -12, -24, player.face < 0);
+  spr("intr", frame, -12, -24, player.face < 0);
   ctx.restore();
   // how close someone is to spotting you
   let m = 0;
@@ -1059,7 +1060,7 @@ function drawCaughtPlayer() {
   if (!c) return false;
   if (Math.floor(c.t * 16) % 2 === 0) {
     const x = player.x + player.w / 2 - 12, y = player.y + player.h - 24 + 1;
-    spr("chars", 1, x, y, player.face < 0);
+    spr("intr", 1, x, y, player.face < 0);
   }
   return true;
 }
@@ -1274,7 +1275,7 @@ function drawTitle() {
   panel("panel", x, y, w, BUBBLE_H, 8);
   ctx.font = BUBBLE_FONT; ctx.textBaseline = "middle"; ctx.fillStyle = "#2b2540";
   ctx.fillText(line, x + 5, y + BUBBLE_H / 2 - 1);
-  spr("chars", Math.floor(animT * 2) % 2, VW / 2 - 12, y - 23);
+  spr("intr", Math.floor(animT * 2) % 2, VW / 2 - 12, y - 23);
   plainText("EVERY TIME SOMEONE SAYS IT, THE WORDS BECOME A PLATFORM.", VW / 2, 130, "#e8e4f0", "center", "8px KPixel");
   plainText("GET CAUGHT ON PURPOSE.", VW / 2, 141, "#ff8a6a", "center", "8px KPixel");
   // continue at the first room neither cleared nor skipped
@@ -1360,7 +1361,8 @@ function drawCredits() {
     ["PIXEL UI PACK, GAME ICONS, KENNEY FONTS (KENNEY PIXEL, MINI SQUARE),", "#e8e4f0"],
     ["DIGITAL AUDIO, IMPACT SOUNDS, INTERFACE SOUNDS, MUSIC JINGLES", "#e8e4f0"],
     ["", ""],
-    ["THE SNEAKING MUSIC IS ONE KENNEY PLUCK SOUND, PITCHED AND SEQUENCED IN CODE.", "#b8b0c8"],
+    ["THE MUSIC IS KENNEY'S PLUCK, TICK AND THUD SOUNDS, PITCHED AND SEQUENCED IN CODE.", "#b8b0c8"],
+    ["THE INTRUDER IS KENNEY'S ALIEN, RECOLOURED, WITH A BURGLAR'S MASK ADDED.", "#b8b0c8"],
     ["NO OTHER ART OR AUDIO WAS USED.", "#b8b0c8"],
   ];
   lines.forEach(([t, c, f], i) => plainText(t, VW / 2, 46 + i * 14, c || "#fff", "center", f || "8px KPixel"));

@@ -1390,12 +1390,4 @@ Promise.all([loadImages(IMAGES), loadFonts(), Sound.preload()]).then(() => {
   canvas.focus();
   requestAnimationFrame(frame);
 });
-
-// testing hooks: run the real physics on a copy of the player, and ask a watcher what it sees
-window.__game = {
-  startLevel, get mode() { return state.mode; }, progress,
-  state, player, Sound, get level() { return level; }, loadLevel, addBubble, sees, stepBody, atExit, touchesSlime, placeWords, doorSpeaks,
-  settle() { for (let i = 0; i < 400; i++) updateBubbles(1 / 120); },
-  body(x, y) { return { x, y, w: player.w, h: player.h, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 }; },
-};
 })();

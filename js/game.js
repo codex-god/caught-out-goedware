@@ -102,7 +102,8 @@ function parseLevel(def) {
     }
     tiles.push(row);
   }
-  return { def, w, h, tiles, start, exit, pxW: w * TILE, pxH: h * TILE };
+  const ents = (def.ents || []).map(makeEntity);
+  return { def, w, h, tiles, start, exit, ents, pxW: w * TILE, pxH: h * TILE };
 }
 
 function tileAt(tx, ty) {
@@ -130,6 +131,112 @@ function groundIndex(tx, ty) {
 function girderIndex(tx, ty) {
   const l = tileAt(tx - 1, ty) === "=", r = tileAt(tx + 1, ty) === "=";
   return l && r ? 5 : r ? 4 : l ? 6 : 5;
+}
+
+// ---------- watchers (guards, dogs) ----------
+const KINDS = {
+  guard: { frames: [9, 10], eye: 15, range: 120, half: 0.34, speed: 28, fill: 0.35, line: "YOU'RE NOT SUPPOSED TO BE HERE!" },
+  dog:   { frames: [18, 19], eye: 6, range: 75, half: 0.42, speed: 55, fill: 0.3, line: "NOT HERE!" },
+};
+
+function makeEntity(d) {
+  const k = KINDS[d.t] || KINDS.guard;
+  const e = {
+    t: d.t, k,
+    x: d.x * TILE + TILE / 2, y: (d.y + 1) * TILE,
+    dir: d.dir || 1,
+    speed: d.patrol ? (d.speed || k.speed) : 0,
+    minX: d.patrol ? d.patrol[0] * TILE + TILE / 2 : 0,
+    maxX: d.patrol ? d.patrol[1] * TILE + TILE / 2 : 0,
+    turnEvery: d.turn || 0,
+    timer: d.phase || 0,
+    pause: 0,
+    tilt: (d.tilt || 0) * Math.PI / 180,
+    range: d.range || k.range,
+    half: (d.half || 0) * Math.PI / 180 || k.half,
+    meter: 0, alert: 0, look: 0, walkT: 0,
+  };
+  return e;
+}
+
+function eyeOf(e) { return { x: e.x + e.dir * 5, y: e.y - e.k.eye }; }
+function coneAngle(e) { return e.dir > 0 ? e.tilt : Math.PI - e.tilt; }
+
+function blocksSight(x, y) {
+  return isSolid(tileAt(Math.floor(x / TILE), Math.floor(y / TILE)));
+}
+
+function lineOfSight(x0, y0, x1, y1) {
+  const dx = x1 - x0, dy = y1 - y0, d = Math.hypot(dx, dy), n = Math.ceil(d / 2);
+  for (let i = 1; i < n; i++) if (blocksSight(x0 + dx * i / n, y0 + dy * i / n)) return false;
+  return true;
+}
+
+function castRay(x0, y0, a, range) {
+  const cx = Math.cos(a), cy = Math.sin(a);
+  for (let d = 2; d < range; d += 2) {
+    if (blocksSight(x0 + cx * d, y0 + cy * d)) return d;
+  }
+  return range;
+}
+
+function angleDiff(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  return Math.abs(d);
+}
+
+function sees(e, p) {
+  const o = eyeOf(e), a = coneAngle(e);
+  const pts = [[p.x + p.w / 2, p.y + p.h / 2], [p.x + p.w / 2, p.y + 3], [p.x + p.w / 2, p.y + p.h - 3]];
+  for (const [x, y] of pts) {
+    const d = Math.hypot(x - o.x, y - o.y);
+    if (d > e.range || d < 1) continue;
+    if (angleDiff(Math.atan2(y - o.y, x - o.x), a) > e.half) continue;
+    if (lineOfSight(o.x, o.y, x, y)) return true;
+  }
+  return false;
+}
+
+function updateEntity(e, dt) {
+  e.walkT += dt;
+  if (e.alert > 0) { e.alert -= dt; return; }
+  if (e.look > 0) { e.look -= dt; if (e.look <= 0) e.dir = -e.dir; return; }
+  if (e.speed) {
+    if (e.pause > 0) {
+      e.pause -= dt;
+      if (e.pause <= 0) e.look = 0.35;       // double-take before turning
+      return;
+    }
+    e.x += e.dir * e.speed * dt;
+    if ((e.dir > 0 && e.x >= e.maxX) || (e.dir < 0 && e.x <= e.minX)) {
+      e.x = e.dir > 0 ? e.maxX : e.minX;
+      e.pause = 0.8;
+    }
+  } else if (e.turnEvery) {
+    e.timer += dt;
+    if (e.timer >= e.turnEvery) { e.timer = 0; e.look = 0.35; }
+  }
+}
+
+function watch(dt) {
+  for (const e of level.ents) {
+    if (state.caught) { e.meter = Math.max(0, e.meter - dt * 2); continue; }
+    if (sees(e, player)) {
+      e.meter += dt / e.k.fill;
+      if (e.meter >= 1) { e.meter = 1; caught(e); return; }
+    } else {
+      e.meter = Math.max(0, e.meter - dt * 1.5);
+    }
+  }
+}
+
+function caught(e) {
+  state.catches++;
+  e.alert = 1.0;
+  for (const o of level.ents) o.meter = 0;
+  spawnPlayer();
 }
 
 // ---------- player ----------
@@ -228,11 +335,13 @@ function updateCamera(dt, snap) {
 }
 
 // ---------- game state ----------
-const state = { levelIndex: 0, won: false };
+const state = { levelIndex: 0, won: false, catches: 0, caught: false };
 
 function loadLevel(i) {
   state.levelIndex = i;
   state.won = false;
+  state.catches = 0;
+  state.caught = false;
   level = parseLevel(LEVELS[i]);
   spawnPlayer();
   updateCamera(0, true);
@@ -242,7 +351,8 @@ function update(dt) {
   if (pressed.has("jump")) player.buffer = PHYS.buffer;
   if (pressed.has("restart")) loadLevel(state.levelIndex);
   animT += dt;
-  if (!state.won) updatePlayer(dt);
+  for (const e of level.ents) updateEntity(e, dt);
+  if (!state.won) { updatePlayer(dt); watch(dt); }
   updateCamera(dt, false);
 }
 
@@ -294,6 +404,38 @@ function drawPlayer() {
   spr("chars", frame, x, y, player.face < 0);
 }
 
+function drawCone(e) {
+  const o = eyeOf(e), a = coneAngle(e), n = 22;
+  const hot = e.meter > 0 || e.alert > 0;
+  const g = ctx.createRadialGradient(o.x, o.y, 2, o.x, o.y, e.range);
+  const c = hot ? "255,90,70" : "255,226,130";
+  g.addColorStop(0, `rgba(${c},0.42)`);
+  g.addColorStop(1, `rgba(${c},0.04)`);
+  ctx.beginPath();
+  ctx.moveTo(o.x, o.y);
+  for (let i = 0; i <= n; i++) {
+    const t = a - e.half + (2 * e.half * i) / n;
+    const d = castRay(o.x, o.y, t, e.range);
+    ctx.lineTo(o.x + Math.cos(t) * d, o.y + Math.sin(t) * d);
+  }
+  ctx.closePath();
+  ctx.fillStyle = g;
+  ctx.fill();
+}
+
+function drawEntity(e) {
+  const walking = e.speed && e.pause <= 0 && e.look <= 0 && e.alert <= 0;
+  const f = e.k.frames[walking ? Math.floor(e.walkT * 6) % 2 : 0];
+  const bob = walking ? 0 : 0;
+  spr("chars", f, e.x - 12, e.y - 24 + 1 + bob, e.dir < 0);
+  if (e.meter > 0 && e.alert <= 0) {
+    ctx.fillStyle = "rgba(20,16,34,0.8)";
+    ctx.fillRect(e.x - 9, e.y - 31, 18, 4);
+    ctx.fillStyle = e.meter > 0.66 ? "#ff5a46" : "#ffd25a";
+    ctx.fillRect(e.x - 8, e.y - 30, 16 * e.meter, 2);
+  }
+}
+
 function render() {
   ctx.imageSmoothingEnabled = false;
   ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
@@ -301,12 +443,15 @@ function render() {
   ctx.setTransform(SCALE, 0, 0, SCALE, -Math.round(cam.x * SCALE), -Math.round(cam.y * SCALE));
   drawTiles();
   drawExit();
+  for (const e of level.ents) drawCone(e);
+  for (const e of level.ents) drawEntity(e);
   drawPlayer();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#fff";
   ctx.font = "20px monospace";
   ctx.fillText(state.won ? "EXIT REACHED" : LEVELS[state.levelIndex].name, 16, 30);
+  ctx.fillText("CAUGHT " + state.catches, 16, 56);
 }
 
 // ---------- loop ----------

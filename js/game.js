@@ -127,8 +127,7 @@ function parseLevel(def) {
     }
     tiles.push(row);
   }
-  const ents = (def.ents || []).map(makeEntity);
-  return { def, w, h, tiles, start, exit, ents, pxW: w * TILE, pxH: h * TILE };
+  return { def, w, h, tiles, start, exit, ents: [], pxW: w * TILE, pxH: h * TILE };
 }
 
 function tileAt(tx, ty) {
@@ -137,7 +136,7 @@ function tileAt(tx, ty) {
   if (ty >= level.h) return "#";
   return level.tiles[ty][tx];
 }
-const isSolid = (c) => c === "#" || c === "=";
+const isSolid = (c) => c === "#" || c === "=" || c === "k" || c === "b";   // crates and barrels are solid too
 
 // decoration characters (not solid): sheet, index
 const DECOR = {
@@ -158,14 +157,39 @@ function girderIndex(tx, ty) {
   return l && r ? 5 : r ? 4 : l ? 6 : 5;
 }
 
-// ---------- watchers (guards, dogs) ----------
+// ---------- watchers (guards, dogs, cameras), lasers and the last door ----------
+const LINE = "YOU'RE NOT SUPPOSED TO BE HERE!";
 const KINDS = {
-  guard: { frames: [9, 10], eye: 15, range: 120, half: 0.34, speed: 28, fill: 0.35, line: "YOU'RE NOT SUPPOSED TO BE HERE!" },
-  dog:   { frames: [18, 19], eye: 6, range: 75, half: 0.42, speed: 55, fill: 0.3, line: "NOT HERE!" },
+  guard: { frames: [9, 10], eye: 15, range: 120, half: 0.34, speed: 28, fill: 0.35, line: LINE, watcher: true },
+  dog:   { frames: [18, 19], eye: 6, range: 75, half: 0.42, speed: 55, fill: 0.3, line: "NOT HERE!", watcher: true },
+  cam:   { eye: 0, range: 170, half: 0.3, fill: 0.3, line: LINE, watcher: true },
+  laser: { line: LINE },
+  door:  { line: LINE },
 };
 
 function makeEntity(d) {
   const k = KINDS[d.t] || KINDS.guard;
+  if (d.t === "cam") {
+    return {
+      t: d.t, k, x: d.x * TILE + TILE / 2, y: d.y * TILE + TILE / 2, dir: 1,
+      a0: (d.a0 ?? 30) * Math.PI / 180, a1: (d.a1 ?? 150) * Math.PI / 180,
+      period: d.period || 4, timer: d.phase || 0, ang: Math.PI / 2,
+      range: d.range || k.range, half: (d.half || 0) * Math.PI / 180 || k.half,
+      drop: d.drop ?? 2, meter: 0, alert: 0, bubble: null,
+    };
+  }
+  if (d.t === "laser") {
+    const tx = d.x;
+    let ty = d.y + 1;
+    while (ty < level.h && !isSolid(tileAt(tx, ty))) ty++;
+    return {
+      t: d.t, k, x: tx * TILE + TILE / 2, y0: (d.y + 1) * TILE - 4, y1: ty * TILE,
+      on: d.on || 0, off: d.off || 0, timer: d.phase || 0, active: true, meter: 0, alert: 0,
+    };
+  }
+  if (d.t === "door") {
+    return { t: d.t, k, x: d.x * TILE, y: (d.y + 1) * TILE, spoken: false, meter: 0, alert: 0 };
+  }
   const e = {
     t: d.t, k,
     x: d.x * TILE + TILE / 2, y: (d.y + 1) * TILE,
@@ -184,8 +208,8 @@ function makeEntity(d) {
   return e;
 }
 
-function eyeOf(e) { return { x: e.x + e.dir * 5, y: e.y - e.k.eye }; }
-function coneAngle(e) { return e.dir > 0 ? e.tilt : Math.PI - e.tilt; }
+function eyeOf(e) { return e.t === "cam" ? { x: e.x, y: e.y + 4 } : { x: e.x + e.dir * 5, y: e.y - e.k.eye }; }
+function coneAngle(e) { return e.t === "cam" ? e.ang : e.dir > 0 ? e.tilt : Math.PI - e.tilt; }
 
 function blocksSight(x, y) {
   return isSolid(tileAt(Math.floor(x / TILE), Math.floor(y / TILE)));
@@ -225,6 +249,20 @@ function sees(e, p) {
 }
 
 function updateEntity(e, dt) {
+  if (e.t === "cam") {
+    if (e.alert > 0) { e.alert -= dt; return; }
+    e.timer += dt;
+    const k = 0.5 - 0.5 * Math.cos((2 * Math.PI * e.timer) / e.period);
+    e.ang = e.a0 + (e.a1 - e.a0) * k;
+    return;
+  }
+  if (e.t === "laser") {
+    if (e.alert > 0) e.alert -= dt;
+    e.timer += dt;
+    e.active = !e.on || (e.timer % (e.on + e.off)) < e.on;
+    return;
+  }
+  if (e.t === "door") return;
   e.walkT += dt;
   if (e.alert > 0) { e.alert -= dt; return; }
   if (e.look > 0) { e.look -= dt; if (e.look <= 0) e.dir = -e.dir; return; }
@@ -245,9 +283,21 @@ function updateEntity(e, dt) {
   }
 }
 
+function overlapsBeam(e, p) {
+  return e.active && p.x < e.x + 2 && p.x + p.w > e.x - 2 && p.y < e.y1 && p.y + p.h > e.y0;
+}
+
 function watch(dt) {
   for (const e of level.ents) {
     if (state.caught) { e.meter = Math.max(0, e.meter - dt * 2); continue; }
+    if (e.t === "laser") {
+      if (overlapsBeam(e, player)) { caught(e); return; }
+      continue;
+    }
+    if (e.t === "door") {
+      if (!e.spoken && player.x < e.x + TILE && player.x + player.w > e.x && player.y + player.h > e.y - 2 * TILE) doorSpeaks(e);
+      continue;
+    }
     if (sees(e, player)) {
       e.meter += dt / e.k.fill;
       if (e.meter >= 1) { e.meter = 1; caught(e); return; }
@@ -264,9 +314,32 @@ function caught(e) {
   shake(5);
   e.alert = 1.1;
   for (const o of level.ents) o.meter = 0;
-  // the words land right under your feet, where you were standing (or jumping) when you were seen
-  const cx = player.x + player.w / 2, feet = player.y + player.h;
-  addBubble(e.k.line, cx, feet, e.x < cx ? -1 : 1, true);
+  placeWords(e, player.x + player.w / 2, player.y + player.h);
+}
+
+function placeWords(e, cx, feet) {
+  if (e.t === "cam") {
+    // a camera can't follow you: its line always appears under the camera
+    if (e.bubble && !e.bubble.dying) { e.bubble.t = 0; return; }
+    e.bubble = addBubble(e.k.line, e.x, e.y + TILE / 2 + e.drop * TILE, 0, true);
+  } else if (e.t === "laser") {
+    // the alarm's words drop from where you broke the beam and stack on whatever is below
+    const b = addBubble(e.k.line, e.x, feet - BUBBLE_H, 0, true);
+    b.falling = true;
+    b.vy = 0;
+  } else {
+    // the words land right under your feet, where you were standing (or jumping) when you were seen
+    addBubble(e.k.line, cx, feet, e.x < cx ? -1 : 1, true);
+  }
+}
+
+function doorSpeaks(e) {
+  e.spoken = true;
+  shake(4);
+  state.hitstop = 0.1;
+  state.doorSpoke = true;
+  state.doorT = state.levelT;
+  addBubble(e.k.line, e.x + TILE / 2, e.y - 2 * TILE - 4, 0, false);
 }
 
 // ---------- speech bubbles (they become platforms) ----------
@@ -298,12 +371,43 @@ function dissolve(b) {
   b.dying = 0.0001;
 }
 
-function solidBubbles() { return level.bubbles.filter((b) => !b.dying); }
+function solidBubbles() { return level.bubbles.filter((b) => !b.dying && !b.falling); }
+
+function bubbleLanding(b, prevBottom, newBottom) {
+  // a tile top crossed by the bottom edge
+  const x0 = Math.floor((b.x + 2) / TILE), x1 = Math.floor((b.x + b.w - 2) / TILE);
+  for (let ty = Math.ceil(prevBottom / TILE - 0.001); ty * TILE <= newBottom; ty++) {
+    for (let tx = x0; tx <= x1; tx++)
+      if (isSolid(tileAt(tx, ty)) && !isSolid(tileAt(tx, ty - 1))) return ty * TILE;
+  }
+  // or the top of another settled bubble
+  let best = null;
+  for (const o of level.bubbles) {
+    if (o === b || o.dying || o.falling) continue;
+    if (b.x + b.w - 2 > o.x && b.x + 2 < o.x + o.w && prevBottom <= o.y + 0.5 && newBottom >= o.y)
+      best = best === null ? o.y : Math.min(best, o.y);
+  }
+  return best;
+}
 
 function updateBubbles(dt) {
   for (const b of level.bubbles) {
     b.t += dt;
     if (b.dying) b.dying += dt;
+    if (b.falling && !b.dying) {
+      b.vy = Math.min(500, b.vy + 900 * dt);
+      const prev = b.y + b.h, next = prev + b.vy * dt;
+      const land = bubbleLanding(b, prev, next);
+      if (land !== null) {
+        b.y = land - b.h;
+        b.falling = false;
+        b.landT = 0;
+        shake(2);
+      } else {
+        b.y += b.vy * dt;
+        if (b.y > level.pxH) dissolve(b);
+      }
+    }
   }
   level.bubbles = level.bubbles.filter((b) => !b.dying || b.dying < 0.35);
 }
@@ -424,6 +528,7 @@ function stepBody(p, inp, dt) {
 
 function atExit(p) {
   const e = level.exit;
+  if (level.def.hiddenExit && !state.doorSpoke) return false;
   return e && p.x < e.x + e.w && p.x + p.w > e.x && p.y < e.y + e.h && p.y + p.h > e.y;
 }
 
@@ -469,7 +574,9 @@ function loadLevel(i) {
   state.levelT = 0;
   state.catches = 0;
   state.caught = null;
+  state.doorSpoke = false;
   level = parseLevel(LEVELS[i]);
+  level.ents = (LEVELS[i].ents || []).map(makeEntity);
   level.bubbles = [];
   level.bubbleSeq = 0;
   spawnPlayer();
@@ -553,6 +660,16 @@ function drawTiles() {
 function drawExit() {
   const e = level.exit;
   if (!e) return;
+  if (level.def.hiddenExit) {
+    if (!state.doorSpoke) return;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, (state.levelT - state.doorT) / 0.8);
+    spr("tiles", 110, e.x, e.y - TILE);
+    spr("tiles", 130, e.x, e.y);
+    spr("tiles", 150, e.x, e.y + TILE);
+    ctx.restore();
+    return;
+  }
   spr("tiles", 110, e.x, e.y - TILE);
   spr("tiles", 130, e.x, e.y);
   spr("tiles", 150, e.x, e.y + TILE);
@@ -565,7 +682,26 @@ function drawPlayer() {
   spr("chars", frame, x, y, player.face < 0);
 }
 
+function drawLaser(e) {
+  spr("ind", 83, e.x - 9, e.y0 - 14);
+  if (!e.active) return;
+  const flick = 0.75 + Math.random() * 0.25;
+  ctx.fillStyle = `rgba(255,60,60,${0.25 * flick})`;
+  ctx.fillRect(e.x - 3, e.y0, 6, e.y1 - e.y0);
+  ctx.fillStyle = `rgba(255,120,110,${flick})`;
+  ctx.fillRect(e.x - 1, e.y0, 2, e.y1 - e.y0);
+  ctx.fillStyle = "rgba(255,230,220,0.9)";
+  ctx.fillRect(e.x - 0.5, e.y0, 1, e.y1 - e.y0);
+}
+
+function drawDoor(e) {
+  spr("tiles", 110, e.x, e.y - 3 * TILE);
+  spr("tiles", 130, e.x, e.y - 2 * TILE);
+  spr("tiles", 150, e.x, e.y - TILE);
+}
+
 function drawCone(e) {
+  if (!e.k.watcher) return;
   const o = eyeOf(e), a = coneAngle(e), n = 22;
   const hot = e.meter > 0 || e.alert > 0;
   const g = ctx.createRadialGradient(o.x, o.y, 2, o.x, o.y, e.range);
@@ -585,6 +721,22 @@ function drawCone(e) {
 }
 
 function drawEntity(e) {
+  if (e.t === "laser") return drawLaser(e);
+  if (e.t === "door") return drawDoor(e);
+  if (e.t === "cam") {
+    spr("ind", 58, e.x - 9, e.y - 27);
+    spr("ind", 99, e.x - 9, e.y - 9);
+    const blink = e.alert > 0 || e.meter > 0 ? "#ff5a46" : (Math.floor(animT * 2) % 2 ? "#ff5a46" : "#5a2a2a");
+    ctx.fillStyle = blink;
+    ctx.fillRect(e.x + 3, e.y - 7, 2, 2);
+    if (e.meter > 0 && e.alert <= 0) {
+      ctx.fillStyle = "rgba(20,16,34,0.8)";
+      ctx.fillRect(e.x - 9, e.y - 16, 18, 4);
+      ctx.fillStyle = e.meter > 0.66 ? "#ff5a46" : "#ffd25a";
+      ctx.fillRect(e.x - 8, e.y - 15, 16 * e.meter, 2);
+    }
+    return;
+  }
   const walking = e.speed && e.pause <= 0 && e.look <= 0 && e.alert <= 0;
   const f = e.k.frames[walking ? Math.floor(e.walkT * 6) % 2 : 0];
   const bob = walking ? 0 : 0;
@@ -676,12 +828,13 @@ function drawHud() {
   const over = state.catches > def.par;
   hudText(`CAUGHT ${state.catches}`, 250, 6, over ? "#ff8a6a" : "#ffffff", "right");
   hudText(`PAR ${def.par}`, 260, 6, "#9fe0a0");
-  if (def.hint && !state.won) {
+  const hint = state.doorSpoke && def.afterDoor ? def.afterDoor : def.hint;
+  if (hint && !state.won) {
     ctx.font = "8px KPixel";
-    const w = ctx.measureText(def.hint).width + 12;
+    const w = ctx.measureText(hint).width + 12;
     ctx.fillStyle = "rgba(20,16,34,0.6)";
     ctx.fillRect(VW / 2 - w / 2, VH - 17, w, 13);
-    hudText(def.hint, VW / 2, VH - 15, "#e8e4f0", "center", "8px KPixel");
+    hudText(hint, VW / 2, VH - 15, "#e8e4f0", "center", "8px KPixel");
   }
   if (state.won) {
     const r = state.results[state.levelIndex], n = stars(r.catches, r.par);
@@ -722,7 +875,8 @@ Promise.all([loadImages(IMAGES), loadFonts()]).then(() => {
 
 // testing hooks: run the real physics on a copy of the player, and ask a watcher what it sees
 window.__game = {
-  state, player, get level() { return level; }, loadLevel, addBubble, sees, stepBody, atExit, touchesSlime,
+  state, player, get level() { return level; }, loadLevel, addBubble, sees, stepBody, atExit, touchesSlime, placeWords, doorSpeaks,
+  settle() { for (let i = 0; i < 400; i++) updateBubbles(1 / 120); },
   body(x, y) { return { x, y, w: player.w, h: player.h, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 }; },
 };
 })();

@@ -62,7 +62,7 @@ const LEVELS = [
   "ents": [
    {
     "t": "guard",
-    "x": 23,
+    "x": 25,
     "y": 9,
     "dir": -1,
     "turn": 2.6,

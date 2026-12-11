@@ -63,7 +63,32 @@ const IMAGES = {
   ind: "assets/img/industrial.png",
   chars: "assets/img/characters.png",
   bg: "assets/img/backgrounds.png",
+  panel: "assets/img/ui/panel-grey.png",
+  panelRed: "assets/img/ui/outline-red.png",
 };
+const FONTS = [["KPixel", "assets/fonts/kenney-pixel.ttf"], ["KMini", "assets/fonts/kenney-mini-square.ttf"]];
+function loadFonts() {
+  return Promise.all(FONTS.map(([name, url]) => {
+    const f = new FontFace(name, `url(${url})`);
+    document.fonts.add(f);
+    return f.load().catch(() => console.warn("missing font " + url));
+  }));
+}
+
+// 9-slice panel: source corner c px, drawn at half scale so one source pixel is one screen pixel
+function panel(key, x, y, w, h, c) {
+  const im = IMG[key];
+  if (!im) return;
+  c = c || 8;
+  const d = c / 2, S = im.width;
+  x = Math.round(x * 2) / 2; y = Math.round(y * 2) / 2;
+  const sx = [0, c, S - c], sw = [c, S - 2 * c, c];
+  const dx = [x, x + d, x + w - d], dw = [d, w - 2 * d, d];
+  const dy = [y, y + d, y + h - d], dh = [d, h - 2 * d, d];
+  for (let r = 0; r < 3; r++)
+    for (let q = 0; q < 3; q++)
+      if (dw[q] > 0 && dh[r] > 0) ctx.drawImage(im, sx[q], sx[r], sw[q], sw[r], dx[q], dy[r], dw[q], dh[r]);
+}
 // sheet: [image key, tile size, columns]
 const SHEETS = { tiles: ["tiles", 18, 20], ind: ["ind", 18, 16], chars: ["chars", 24, 9], bg: ["bg", 24, 8] };
 function spr(sheet, i, x, y, flip, w, h) {
@@ -234,10 +259,72 @@ function watch(dt) {
 
 function caught(e) {
   state.catches++;
-  e.alert = 1.0;
+  state.caught = { t: 0, by: e };
+  state.hitstop = 0.08;
+  shake(5);
+  e.alert = 1.1;
   for (const o of level.ents) o.meter = 0;
-  spawnPlayer();
+  const cx = player.x + player.w / 2, cy = player.y + player.h / 2;
+  addBubble(e.k.line, cx, cy, e.x < cx ? -1 : 1, true);
 }
+
+// ---------- speech bubbles (they become platforms) ----------
+const BUBBLE_FONT = "8px KPixel";
+const BUBBLE_H = 14;
+let measureCtx = null;
+function textWidth(t) {
+  measureCtx = measureCtx || document.createElement("canvas").getContext("2d");
+  measureCtx.font = "16px KPixel";
+  return Math.ceil(measureCtx.measureText(t).width / 2);
+}
+
+function addBubble(text, cx, cy, tail, counts) {
+  const w = textWidth(text) + 10, h = BUBBLE_H;
+  let x = cx - w / 2;
+  x = Math.max(0, Math.min(level.pxW - w, x));
+  const b = { text, x, y: Math.round(cy - h / 2), w, h, t: 0, dying: 0, tail, counts, id: ++level.bubbleSeq };
+  level.bubbles.push(b);
+  if (counts) {
+    const cap = level.def.cap || 3;
+    const live = level.bubbles.filter((o) => o.counts && !o.dying);
+    if (live.length > cap) dissolve(live[0]);
+  }
+  return b;
+}
+
+function dissolve(b) {
+  if (b.dying) return;
+  b.dying = 0.0001;
+}
+
+function solidBubbles() { return level.bubbles.filter((b) => !b.dying); }
+
+function updateBubbles(dt) {
+  for (const b of level.bubbles) {
+    b.t += dt;
+    if (b.dying) b.dying += dt;
+  }
+  level.bubbles = level.bubbles.filter((b) => !b.dying || b.dying < 0.35);
+}
+
+function bubbleAt(wx, wy) {
+  const list = solidBubbles();
+  for (let i = list.length - 1; i >= 0; i--) {
+    const b = list[i];
+    if (wx >= b.x - 2 && wx <= b.x + b.w + 2 && wy >= b.y - 2 && wy <= b.y + b.h + 2) return b;
+  }
+  return null;
+}
+
+function popBubble(b) {
+  state.catches++;
+  dissolve(b);
+  shake(2);
+}
+
+// ---------- juice: shake ----------
+const shakeState = { amt: 0 };
+function shake(a) { shakeState.amt = Math.max(shakeState.amt, a); }
 
 // ---------- player ----------
 const player = { x: 0, y: 0, w: 12, h: 18, vx: 0, vy: 0, onGround: false, coyote: 0, buffer: 0, face: 1 };
@@ -269,6 +356,7 @@ function moveX(p, dx) {
 }
 
 function moveY(p, dy) {
+  const prevBottom = p.y + p.h;
   p.y += dy;
   p.onGround = false;
   const hit = overlapsSolid(p.x, p.y, p.w, p.h);
@@ -276,6 +364,18 @@ function moveY(p, dy) {
     if (dy > 0) { p.y = hit.ty * TILE - p.h; p.onGround = true; }
     else if (dy < 0) p.y = (hit.ty + 1) * TILE;
     p.vy = 0;
+    return;
+  }
+  // speech bubbles are one-way platforms: land on top, pass through from below
+  if (dy >= 0 && !(p.drop > 0)) {
+    for (const b of solidBubbles()) {
+      if (p.x + p.w > b.x + 1 && p.x < b.x + b.w - 1 && prevBottom <= b.y + 0.5 && p.y + p.h >= b.y) {
+        p.y = b.y - p.h;
+        p.vy = 0;
+        p.onGround = true;
+        return;
+      }
+    }
   }
 }
 
@@ -300,6 +400,8 @@ function updatePlayer(dt) {
     player.vx *= 0.995;
   }
 
+  player.drop = (player.drop || 0) - dt;
+  if (keys.has("down") && player.onGround) player.drop = 0.18;
   player.coyote = player.onGround ? PHYS.coyote : player.coyote - dt;
   player.buffer -= dt;
   if (player.buffer > 0 && player.coyote > 0) {
@@ -335,14 +437,16 @@ function updateCamera(dt, snap) {
 }
 
 // ---------- game state ----------
-const state = { levelIndex: 0, won: false, catches: 0, caught: false };
+const state = { levelIndex: 0, won: false, catches: 0, caught: null, hitstop: 0 };
 
 function loadLevel(i) {
   state.levelIndex = i;
   state.won = false;
   state.catches = 0;
-  state.caught = false;
+  state.caught = null;
   level = parseLevel(LEVELS[i]);
+  level.bubbles = [];
+  level.bubbleSeq = 0;
   spawnPlayer();
   updateCamera(0, true);
 }
@@ -350,11 +454,38 @@ function loadLevel(i) {
 function update(dt) {
   if (pressed.has("jump")) player.buffer = PHYS.buffer;
   if (pressed.has("restart")) loadLevel(state.levelIndex);
+  mouse.wx = mouse.x + cam.x;
+  mouse.wy = mouse.y + cam.y;
+  if (mouse.clicked) {
+    const b = bubbleAt(mouse.wx, mouse.wy);
+    if (b) popBubble(b);
+  }
+  shakeState.amt = Math.max(0, shakeState.amt - dt * 20);
+  if (state.hitstop > 0) { state.hitstop -= dt; return; }
   animT += dt;
   for (const e of level.ents) updateEntity(e, dt);
-  if (!state.won) { updatePlayer(dt); watch(dt); }
+  updateBubbles(dt);
+  if (state.caught) {
+    state.caught.t += dt;
+    if (state.caught.t > 0.8) { state.caught = null; spawnPlayer(); }
+  } else if (!state.won) {
+    updatePlayer(dt);
+    watch(dt);
+  }
   updateCamera(dt, false);
 }
+
+// ---------- mouse ----------
+const mouse = { x: 0, y: 0, wx: 0, wy: 0, clicked: false, down: false };
+function mousePos(ev) {
+  const r = canvas.getBoundingClientRect();
+  mouse.x = ((ev.clientX - r.left) / r.width) * VW;
+  mouse.y = ((ev.clientY - r.top) / r.height) * VH;
+  mouse.wx = mouse.x + cam.x;
+  mouse.wy = mouse.y + cam.y;
+}
+canvas.addEventListener("mousemove", mousePos);
+canvas.addEventListener("mousedown", (ev) => { mousePos(ev); mouse.clicked = true; canvas.focus(); });
 
 // ---------- render ----------
 function drawBackground() {
@@ -436,16 +567,61 @@ function drawEntity(e) {
   }
 }
 
+function easeBack(t) { const c = 2.2; t = Math.min(1, t); return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); }
+
+function drawBubble(b, hover) {
+  const grow = easeBack(b.t / 0.16);
+  const fade = b.dying ? Math.max(0, 1 - b.dying / 0.35) : 1;
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.translate(cx, cy);
+  const sx = b.dying ? 1 + b.dying : grow, sy = b.dying ? 1 - b.dying * 2 : grow;
+  ctx.scale(Math.max(0.05, sx), Math.max(0.05, sy));
+  ctx.translate(-cx, -cy);
+  panel(hover ? "panelRed" : "panel", b.x, b.y, b.w, b.h, 8);
+  // letters pop in one at a time
+  ctx.font = BUBBLE_FONT;
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#2b2540";
+  const n = b.text.length, shown = Math.min(n, Math.floor(b.t / 0.022) + 1);
+  let x = b.x + 5;
+  for (let i = 0; i < shown; i++) {
+    const ch = b.text[i], cw = textWidth(b.text.slice(0, i + 1)) - textWidth(b.text.slice(0, i));
+    const age = b.t - i * 0.022, pop = age < 0.1 ? 1 + (0.1 - age) * 6 : 1;
+    ctx.save();
+    ctx.translate(x + cw / 2, cy - 1);
+    ctx.scale(pop, pop);
+    ctx.fillText(ch, -cw / 2, 0);
+    ctx.restore();
+    x += cw;
+  }
+  ctx.restore();
+}
+
+function drawCaughtPlayer() {
+  const c = state.caught;
+  if (!c) return false;
+  if (Math.floor(c.t * 16) % 2 === 0) {
+    const x = player.x + player.w / 2 - 12, y = player.y + player.h - 24 + 1;
+    spr("chars", 1, x, y, player.face < 0);
+  }
+  return true;
+}
+
 function render() {
   ctx.imageSmoothingEnabled = false;
   ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
   drawBackground();
-  ctx.setTransform(SCALE, 0, 0, SCALE, -Math.round(cam.x * SCALE), -Math.round(cam.y * SCALE));
+  const sh = shakeState.amt, ox = (Math.random() - 0.5) * sh, oy = (Math.random() - 0.5) * sh;
+  ctx.setTransform(SCALE, 0, 0, SCALE, -Math.round((cam.x + ox) * SCALE), -Math.round((cam.y + oy) * SCALE));
   drawTiles();
   drawExit();
   for (const e of level.ents) drawCone(e);
   for (const e of level.ents) drawEntity(e);
-  drawPlayer();
+  const hover = state.caught ? null : bubbleAt(mouse.wx, mouse.wy);
+  for (const b of level.bubbles) drawBubble(b, b === hover);
+  if (!drawCaughtPlayer()) drawPlayer();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#fff";
@@ -462,17 +638,18 @@ function frame(now) {
   while (acc >= STEP) {
     update(STEP);
     pressed.clear();
+    mouse.clicked = false;
     acc -= STEP;
   }
   render();
   requestAnimationFrame(frame);
 }
 
-loadImages(IMAGES).then(() => {
+Promise.all([loadImages(IMAGES), loadFonts()]).then(() => {
   loadLevel(0);
   canvas.focus();
   requestAnimationFrame(frame);
 });
 
-window.__game = { state, player, get level() { return level; }, loadLevel };
+window.__game = { state, player, get level() { return level; }, loadLevel, addBubble };
 })();

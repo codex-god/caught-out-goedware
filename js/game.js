@@ -678,6 +678,7 @@ function levelCleared() {
   if (state.won) return;
   state.won = true;
   state.clearT = 0;
+  state.nextQueued = false;
   const i = state.levelIndex;
   if (progress.best[i] == null || state.catches < progress.best[i]) progress.best[i] = state.catches;
   saveProgress();
@@ -686,6 +687,7 @@ function levelCleared() {
   state.results[state.levelIndex] = { catches: state.catches, par: LEVELS[state.levelIndex].par };
 }
 
+const CLEAR_READY = 0.5;   // seconds before the level-clear card takes Enter / Space / click
 function stars(catches, par) { return catches <= par ? 3 : catches <= par + 2 ? 2 : 1; }
 
 function loadLevel(i) {
@@ -756,8 +758,9 @@ function update(dt) {
   state.levelT += dt;
   if (state.won) {
     state.clearT += dt;
-    if ((state.clearT > 0.7 && (pressed.has("confirm") || pressed.has("jump") || mouse.clicked)) || state.clearT > 4)
-      nextLevel();
+    // a press while the card pops in is kept and acted on as soon as the card is readable
+    if (state.clearT > 0.15 && (pressed.has("confirm") || pressed.has("jump") || mouse.clicked)) state.nextQueued = true;
+    if ((state.clearT > CLEAR_READY && state.nextQueued) || state.clearT > 4) nextLevel();
   } else if (state.caught) {
     state.caught.t += dt;
     if (state.caught.t > 0.8) { state.caught = null; spawnPlayer(); Sound.play("respawn", 0.3); }
@@ -1107,7 +1110,10 @@ function drawHud() {
       plainText("YOU GOT OUT", VW / 2, VH / 2 - 30, "#2b2540", "center", "16px KPixel");
       plainText(`CAUGHT ${r.catches}   PAR ${r.par}`, VW / 2, VH / 2 - 10, "#5a5070", "center");
       drawStars(VW / 2, VH / 2 + 8, n, state.clearT - 0.2);
-      plainText(n < 3 ? "R TO RETRY FOR PAR  -  ENTER FOR NEXT" : "ENTER FOR NEXT", VW / 2, VH / 2 + 22, "#8a80a0", "center", "8px KPixel");
+      if (state.clearT > CLEAR_READY) {
+        const go = state.nextQueued ? "NEXT ROOM..." : "ENTER FOR NEXT";
+        plainText(n < 3 ? "R TO RETRY FOR PAR  -  " + go : go, VW / 2, VH / 2 + 22, "#8a80a0", "center", "8px KPixel");
+      }
     }
   }
 }
